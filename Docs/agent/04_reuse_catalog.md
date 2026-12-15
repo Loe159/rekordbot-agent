@@ -12,6 +12,7 @@
 | Cue color tables | `CueGen/ColorTable.cs` and `Generator.ColorTableIndexes` | Centralize verified Rekordbox cue/track color mappings | Scattered numeric color IDs |
 | Phrase defaults | `CueGen/Generator.cs` (`DefaultPhraseNames`, `DefaultPhraseOrder`) | Legacy candidate generation and phrase labels | Duplicate phrase maps |
 | Generated cue marker | `CueGen/Generator.cs` (`UUIDPrefix`) | Identify rows managed by RekordBot | Deleting all user cues by default |
+| Schema compatibility report | `CueGen/rekordbox_schema_report.cs` (`RekordboxSchemaReport.Inspect`), CLI `--rekordbox-report` | Check a copied Rekordbox 6/7 database against the mapped tables and columns before writing | Ad hoc `PRAGMA table_info` checks |
 | Database fixture pattern | `CueGen.Test/Tests.cs`, `CueGen.Test/test.db` | Import integration and rollback tests | Tests against a live `master.db` |
 | Golden snapshot normalization | `CueGen.Test/Tests.cs` (`ReplaceJson`, `AssertContent`) | Stable assertions over IDs/dates | Brittle raw snapshots |
 
