@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 26 NUnit tests pass. The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 154 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -90,6 +90,16 @@ For any real database operation, first use `--dryrun`, pass an explicit copied d
 - A repository-root `.env` is loaded if present. Do not commit it.
 - Soundcharts identifiers can be supplied as CLI values.
 - The default database path is `%AppData%\Pioneer\rekordbox\master.db` on Windows or `$HOME/Library/Pioneer/rekordbox/master.db` on macOS.
+
+## Rekordbox 7 / Linux
+
+The SQLCipher native library bundled with `sqlite-net-sqlcipher` opens encrypted Rekordbox databases on Linux. To check a **copy** of a Rekordbox 6/7 database before writing to it:
+
+```sh
+dotnet run --project CueGen.Console -- --db /tmp/rb7-copy/master.db --rekordbox-report
+```
+
+The command opens the database read-only, skips the backup requirement, prints table/column names, row counts, `DBVersion` and USN counters (never row values), and exits 0 when every mapped table and column exists, 2 otherwise. On Linux always pass `--db`: the default path is the macOS one. See `Docs/agent/09_rekordbox7_spike.md`.
 
 ## CI and generated outputs
 

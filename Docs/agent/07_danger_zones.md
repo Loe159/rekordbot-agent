@@ -95,3 +95,15 @@ What can break: clean-clone compilation and accidental loss of current work.
 Before editing: inspect `git status --short`, never reset/clean, decide which source belongs in version control, and keep secret/media changes out of commits.
 
 Validation: build and test a clean clone after the source set is reconciled.
+
+## Rekordbox 7 write path
+
+Paths: `CueGen/workflow/rekordbox_workflow_repository.cs`, `CueGen/Content.cs` (`SetBeats`), playlist writes.
+
+Why sensitive: the owner's library is Rekordbox 7.2.20 under Wine, while the write path was built for Rekordbox 6. `rb_local_usn` is computed per table and never bumps `agentRegistry.localUpdateCount`; `masterPlaylists6.xml` is never updated; `SetBeats` overwrites the only `.DAT` in place and ignores `PQT2` in `.EXT`; `.2EX` files are untested.
+
+What can break: Rekordbox sync/USN consistency, playlist visibility, beatgrids, and device export.
+
+Before editing: read `Docs/agent/09_rekordbox7_spike.md` and run `--rekordbox-report` on a copied database.
+
+Validation: tests on fixtures for each change, then the owner's manual steps in `09_rekordbox7_spike.md` on a throwaway track with a tar backup.

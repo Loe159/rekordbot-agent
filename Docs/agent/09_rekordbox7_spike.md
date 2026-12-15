@@ -1,0 +1,100 @@
+# Rekordbox 7 spike: write capabilities (database + ANLZ)
+
+Issue: [#5](https://github.com/Loe159/rekordbot-agent/issues/5). Target: Rekordbox 7.2.20 running under Wine on the owner's Linux machine. This document separates what is **proven by tests in this repository** from what **only the owner can verify** on a real Rekordbox 7 library (see "Owner manual steps").
+
+No test in this repository touches a real Rekordbox database, a Wine prefix, or a music library. Fixtures are the files in `CueGen.Test/`.
+
+## 1. Answer summary
+
+- **The existing C# stack opens a Rekordbox SQLCipher 4 database natively on Linux, with no code change.** `Generator.ConnectionString` (`CueGen/Generator.cs`) passes the Rekordbox key through `sqlite-net-sqlcipher`; the bundled native library reports `cipher_version` 4.x on Linux. Proof: `SqlCipherDatabaseRoundTripsWithRekordboxSettingsOnThisPlatform`.
+- **Whether Rekordbox 7.2.20 still uses the same key and a compatible schema is not provable here.** The fixture `CueGen.Test/test.db` is a hand-made, unencrypted subset (no `djmdProperty`, `agentRegistry`, `djmdGenre`, `djmdColor` or playlist tables). The new read-only `--rekordbox-report` command answers both on a copy of the owner's database: a wrong key fails the open with `file is not a database`; a schema gap is listed per table and column and gives exit code 2.
+- **pyrekordbox is not needed.** It is a useful public reference for the Rekordbox 6/7 DDL, key handling and USN rules, but this agent already opens the database in .NET. Adding Python to the .NET agent would duplicate the persistence layer.
+- **ANLZ parsing is lossless on the available fixtures.** Every `.DAT`/`.EXT` fixture round-trips byte for byte; unknown sections such as `PQT2` survive unchanged. Fixtures are Rekordbox 6-era files; Rekordbox 7 `.2EX` files and newer tags are unproven.
+- **Recommendation: run the agent as a native Linux build** against the database files inside the Wine prefix, not as the Windows build inside Wine (section 4).
+
+## 2. Capability matrix
+
+"Current code" lists the write path that exists today. "Proof" is a test name in `CueGen.Test/` or an owner manual step from section 5.
+
+| Item | Storage | Current code | Proof | Risk |
+|---|---|---|---|---|
+| Metadata: rating (energy), track color | `djmdContent.Rating`, `djmdContent.ColorID` | Write: `RekordboxWorkflowRepository.UpdateMetadata` (`CueGen/workflow/rekordbox_workflow_repository.cs:473`) | `MetadataUpdatePreservesColumnsUnknownToModels` (unmapped columns survive an update); manual step 4 | USN counter gap (section 3) |
+| Metadata: title, comment, artist | `djmdContent`, `djmdArtist` | Read only in the workflow path | `--rekordbox-report` lists any mapped column missing in Rekordbox 7; manual step 3 | None written today |
+| Genres | `djmdGenre` + `djmdContent.GenreID` | **None.** No `djmdGenre` model; the legacy `GetOrCreateGenre` is commented out (`CueGen/Generator.cs:1239-1408`) | — | Needs a model and tests before any write |
+| My Tags | `djmdMyTag`, `djmdSongMyTag` | Write: `SyncCategory` (`rekordbox_workflow_repository.cs:496`) | `workflow_import_tests.cs`; manual step 4 | USN counter gap |
+| Hot cues | `djmdCue` rows + `contentCue` JSON cache; device copies in ANLZ `PCOB`/`PCO2` | Write DB only: `SyncHotCues` (`:298`), `ContentCue.SetCues` (`CueGen/ContentCue.cs:20`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | ANLZ cue copies not updated; Rekordbox 7 may expect different cue columns (report) |
+| Memory cues | Same as hot cues | Write DB only: `SyncMemoryCues` (`:401`) | `workflow_memory_cue_rule_engine_tests.cs`, `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
+| Loops | `djmdCue` (`OutMsec`, `ActiveLoop`, `BeatLoopSize`) | Write: cue sync, `DisableManagedAutomaticLoops` (`:224`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
+| Beatgrid | ANLZ `PQTZ` (`.DAT`); `PQT2` (`.EXT`, not interpreted) | `Content.GetBeats`/`SetBeats` (`CueGen/Content.cs:168`, `:183`). `SetBeats` has no caller, rewrites `.DAT` only, in place, without backup | `BeatGridEditOnlyChangesPqtzSection`, `ExtFileKeepsUnknownPqt2SectionThroughRoundTrip` | `PQT2` would disagree with an edited `PQTZ`; do not write beatgrids until fixed |
+| Phrases | ANLZ `PSSI` (`.EXT`) | Read only: `WorkflowPhraseAnalysisReader.Read` (`CueGen/workflow/workflow_phrase_analysis_reader.cs:10`), `Content.GetAnlz` | `AnlzFixturesRoundTripByteForByte` | Rekordbox 6+ may mask `PSSI`; fixtures parse unmasked; verify on a Rekordbox 7 file |
+| Cue color | `djmdCue.Color`, `ColorTableIndex` | Write with cue sync | `workflow_hot_cue_generation_service_tests.cs` | — |
+| Playlists | `djmdPlaylist`, `djmdSongPlaylist`; `masterPlaylists6.xml` beside `master.db` | Write DB only: `SyncPlaylists` (`:123`) | `workflow_playlist_tests.cs`; manual step 6 | `masterPlaylists6.xml` never updated; Rekordbox may not show new playlists |
+
+## 3. Gaps and risks for Rekordbox 7
+
+Each item needs its own follow-up with tests; none is fixed by this spike.
+
+- **USN counter.** `RekordboxWorkflowRepository` seeds `rb_local_usn` from each table's `MAX(rb_local_usn) + 1` (`rekordbox_workflow_repository.cs:19-56`) and never reads or bumps `agentRegistry.localUpdateCount`, which Rekordbox uses as the global counter. Rekordbox may later reuse USNs we wrote, or ignore our rows during sync. `--rekordbox-report` prints both values so the drift is visible.
+- **`masterPlaylists6.xml`** is not updated when playlists are created.
+- **No Genre model** (see matrix).
+- **`Content.SetBeats`** is unused, writes `PQTZ` only, overwrites the only copy of the `.DAT` in place, and keeps no backup.
+- **`.2EX` files** and any ANLZ tag introduced after the fixtures are untested.
+- **Default paths outside Windows** point at macOS (`$HOME/Library/Pioneer/...` in `CueGen.Console/Program.cs` and `CueGen/Content.cs:137`, `:229`). Always pass `--db`; ANLZ files then resolve from `<db dir>/share/` first.
+- **Windows paths in a Wine library.** `djmdContent.FolderPath` values will be `C:\...` or `Z:\...`. A native Linux agent must translate them before opening audio files.
+- **`Insert` leaves unmapped Rekordbox 7 columns at their SQL defaults.** `Update` writes only mapped columns, so updates preserve them (proved), but newly inserted rows (cues, tags, playlists) may miss values Rekordbox 7 expects.
+- **Hardcoded SQLCipher key in a public repository** (`CueGen/Generator.cs`). The value is publicly known, but it must never be copied into docs, logs or tests; tests reach it only through `Generator.ConnectionString`.
+- **Rekordbox process detection** (`RekordboxSafety.IsRekordboxRunning`) looks for `rekordbox`/`rekordbox.exe`. Under Wine the process name must be checked (manual step 1).
+
+## 4. Recommendation: native Linux build
+
+Run `rekordbot-agent` as a native Linux .NET process and point it at the files inside the Wine prefix:
+
+```sh
+--db "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer/rekordbox/master.db"
+```
+
+Why:
+
+- SQLCipher works natively on Linux (proved by test).
+- `master.db` and `share/` are plain files in the prefix; no Windows API is needed to read them.
+- Scheduling, updates and the Nix dev shell work as for any Linux service, and the agent stays out of the prefix Rekordbox runs in.
+
+Costs: a small Wine path mapper for audio-file access (follow-up) and a Wine-aware Rekordbox process check.
+
+Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harder to automate, and shares the prefix with Rekordbox.
+
+## 5. Owner manual steps
+
+1. Quit Rekordbox and confirm no Rekordbox process remains: `pgrep -fa rekordbox`. Note the process name shown, for the `IsRekordboxRunning` check.
+2. Copy the library directory, including `master.db`, any `master.db-wal`/`master.db-shm`, `masterPlaylists6.xml` and `share/`:
+   `cp -a "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer/rekordbox" /tmp/rb7-copy`
+3. In this repository, inside `nix develop`, run the read-only report on the copy:
+   `dotnet run --project CueGen.Console -- --db /tmp/rb7-copy/master.db --rekordbox-report; echo "exit=$?"`
+   The output contains table and column names, row counts and version numbers only. Paste it and the exit code into the issue. `file is not a database` means Rekordbox 7.2.20 uses a different key.
+4. Write test on one throwaway track:
+   - back up the live directory: `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -czf ~/rekordbox-backup-$(date +%F).tgz rekordbox`;
+   - with Rekordbox closed, run a dry-run import of one test-track document (`--dryrun --import <file> --db <live master.db>`), then the real import with `-b`;
+   - start Rekordbox 7 and check: hot cues (slots, colors, names), memory cues, loop state, track color, rating, My Tags, playlist membership, beatgrid and phrases unchanged;
+   - check that Rekordbox reports no database error and that the track still exports to USB.
+5. If anything is wrong, quit Rekordbox and restore the backup: move the live `rekordbox` directory aside, then `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -xzf ~/rekordbox-backup-<date>.tgz`.
+6. Report which items Rekordbox 7 showed correctly, and whether a new playlist appears without changes to `masterPlaylists6.xml`.
+
+## 6. Proof index
+
+`CueGen.Test/rekordbox7_compatibility_tests.cs`:
+
+- `SqlCipherDatabaseRoundTripsWithRekordboxSettingsOnThisPlatform`: the Rekordbox key and settings create and reopen an encrypted SQLCipher 4 database on this platform; the header is not plain SQLite; opening without the key fails.
+- `AnlzFixturesRoundTripByteForByte` (one case per fixture): every `.DAT`/`.EXT` fixture deserializes and serializes to identical bytes.
+- `BeatGridEditOnlyChangesPqtzSection`: editing a beat in memory persists and leaves every other section byte-identical.
+- `ExtFileKeepsUnknownPqt2SectionThroughRoundTrip`: `PQT2` is kept as an unknown section and written back unchanged.
+- `MetadataUpdatePreservesColumnsUnknownToModels`: `UpdateMetadata` keeps the value of a column the models do not map.
+
+`CueGen.Test/rekordbox_schema_report_tests.cs` (logic of `RekordboxSchemaReport`, on hand-built schemas, not real Rekordbox 7 DDL):
+
+- `ReportOnFixtureListsAbsentRegistryTablesAsNull`: absent registry/property tables give nulls; absent mapped tables make the database incompatible.
+- `ReportReadsDbVersionAndLocalUpdateCount`: reads `djmdProperty.DBVersion` and `agentRegistry.localUpdateCount`; a complete schema is compatible.
+- `ReportFlagsMissingMappedColumn`: a missing mapped column is listed and fails compatibility.
+- `ReportListsExtraColumnsWithoutFailing`: unmapped columns are listed and do not fail compatibility.
+- `ReportDoesNotModifyDatabase`: the database file is byte-identical after the report and no sidecar file appears.
+- `ReportTextContainsNoRowValues`: row values such as titles and paths never appear in the output.
+- `MaxLocalUsnExceedingLocalUpdateCountIsVisible`: both the registry counter and the per-table maximum USN are printed.
