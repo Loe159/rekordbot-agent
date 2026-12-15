@@ -17,6 +17,10 @@ Factory agents (Planning, Building, Self-review) follow this file. There is no U
 3. Any behavior change has a test that fails without the change.
 4. Docs under `Docs/agent/` that the change makes wrong are updated in the same PR.
 
+## Running the CLI
+
+Inside `nix develop`, build with `dotnet build CueGen.Console` and run `dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll …`. `dotnet run --project CueGen.Console -- …` also works because the project disables the native apphost. Never start a bare `bin/…/CueGen.Console` binary on NixOS. Run it only against fixtures or copies, per the hard rules.
+
 ## Building
 
 Run the gates on the final head, then post in the hand-off: the commands run, the test totals, and what each new test proves. Do not open the PR; Self-review does.
