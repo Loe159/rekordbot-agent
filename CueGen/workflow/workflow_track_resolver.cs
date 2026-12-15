@@ -14,6 +14,13 @@ namespace CueGen.Workflow
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
 
+        private readonly WorkflowPathMap pathMap;
+
+        public WorkflowTrackResolver(WorkflowPathMap pathMap = null)
+        {
+            this.pathMap = pathMap ?? WorkflowPathMap.Empty;
+        }
+
         public Content Resolve(
             WorkflowTrackIdentity identity,
             IEnumerable<Content> contents,
@@ -27,7 +34,13 @@ namespace CueGen.Workflow
                 ?? throw new InvalidOperationException("The database directory could not be resolved");
             var requestedPath = NormalizePath(identity.Path, databaseDirectory);
             if (!File.Exists(requestedPath))
-                throw new FileNotFoundException("The verified track file does not exist", requestedPath);
+            {
+                var unmappedDrive = pathMap.UnmappedDrive(identity.Path);
+                var message = unmappedDrive.HasValue && !RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    ? $"The verified track file does not exist (set --path-map or REKORDBOT_PATH_MAP for drive {unmappedDrive}:)"
+                    : "The verified track file does not exist";
+                throw new FileNotFoundException(message, requestedPath);
+            }
 
             var candidates = contents
                 .Where(content => string.Equals(
@@ -70,11 +83,12 @@ namespace CueGen.Workflow
             return content;
         }
 
-        private static string NormalizePath(string path, string baseDirectory)
+        private string NormalizePath(string path, string baseDirectory)
         {
             if (string.IsNullOrWhiteSpace(path))
                 return string.Empty;
 
+            path = pathMap.Map(path);
             var combined = Path.IsPathRooted(path) ? path : Path.Combine(baseDirectory, path);
             return Path.GetFullPath(combined)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

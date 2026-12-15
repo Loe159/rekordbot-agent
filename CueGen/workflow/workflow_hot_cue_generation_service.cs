@@ -288,12 +288,12 @@ namespace CueGen.Workflow
             return System.IO.Path.Combine(directory ?? string.Empty, $"{fileName}_vocal{extension}");
         }
 
-        private static string NormalizePath(string path, string baseDirectory)
+        private string NormalizePath(string path, string baseDirectory)
         {
             if (string.IsNullOrWhiteSpace(path))
                 return string.Empty;
 
-            var normalized = path.Replace('\\', Path.DirectorySeparatorChar);
+            var normalized = config.PathMap.Map(path).Replace('\\', Path.DirectorySeparatorChar);
             var combined = Path.IsPathRooted(normalized)
                 ? normalized
                 : Path.Combine(baseDirectory ?? string.Empty, normalized);

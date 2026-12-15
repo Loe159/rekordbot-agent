@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 154 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 191 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -100,6 +100,20 @@ dotnet run --project CueGen.Console -- --db /tmp/rb7-copy/master.db --rekordbox-
 ```
 
 The command opens the database read-only, skips the backup requirement, prints table/column names, row counts, `DBVersion` and USN counters (never row values), and exits 0 when every mapped table and column exists, 2 otherwise. On Linux always pass `--db`: the default path is the macOS one. See `Docs/agent/09_rekordbox7_spike.md`.
+
+Rekordbox under Wine stores track paths as Windows drive paths (`C:/users/<name>/Music/...`). Map each drive to a local directory with `--path-map` (repeatable) or `REKORDBOT_PATH_MAP`:
+
+```sh
+dotnet run --project CueGen.Console -- --db "$WINEPREFIX/drive_c/.../master.db" --dryrun \
+  --path-map "C:=$WINEPREFIX/drive_c" --path-map "Z:=/" --import track.json
+```
+
+- Syntax: `<letter>:=<absolute directory>`, several entries separated by `;` (`REKORDBOT_PATH_MAP="C:=/home/dj/.wine/drive_c;Z:=/"`). A `--path-map` entry overrides the environment entry for the same drive.
+- The map is read-only: it is applied when the import resolver, the Airtable catalog and the workflow hot-cue service look for audio files. `djmdContent.FolderPath` is never rewritten, and nothing is written into the Rekordbox directory.
+- Drive letters are case-insensitive; the rest of the path keeps its case, so the Linux file must match the case stored by Rekordbox.
+- Unmapped drives keep the old behaviour; the "file does not exist" error names the missing drive.
+- `--glob` still matches the raw stored path (`--glob "C:/users/dj/Music/**/*.mp3"`).
+- Not covered: the legacy Mixed In Key generator (`Generator`, `Content.GetTag`, `StemSeparator.UpdateStemContentEntries`) still opens `FolderPath` as stored.
 
 ## CI and generated outputs
 

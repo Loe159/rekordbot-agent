@@ -54,9 +54,10 @@ namespace CueGen.Workflow
             }).ToList();
         }
 
-        private static string NormalizeContentPath(string path, string databaseDirectory)
+        private string NormalizeContentPath(string path, string databaseDirectory)
         {
             if (string.IsNullOrWhiteSpace(path)) return null;
+            path = config.PathMap.Map(path);
             var combined = Path.IsPathRooted(path) ? path : Path.Combine(databaseDirectory, path);
             return Path.GetFullPath(combined).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
