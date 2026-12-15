@@ -13,6 +13,7 @@
 | Phrase defaults | `CueGen/Generator.cs` (`DefaultPhraseNames`, `DefaultPhraseOrder`) | Legacy candidate generation and phrase labels | Duplicate phrase maps |
 | Generated cue marker | `CueGen/Generator.cs` (`UUIDPrefix`) | Identify rows managed by RekordBot | Deleting all user cues by default |
 | Schema compatibility report | `CueGen/rekordbox_schema_report.cs` (`RekordboxSchemaReport.Inspect`), CLI `--rekordbox-report` | Check a copied Rekordbox 6/7 database against the mapped tables and columns before writing | Ad hoc `PRAGMA table_info` checks |
+| Wine drive path map | `CueGen/workflow/workflow_path_map.cs` (`WorkflowPathMap`), `Config.PathMap`, CLI `--path-map`, env `REKORDBOT_PATH_MAP` | Turn a stored `C:/...` `FolderPath` into a local Linux path before any file access | Another drive-letter translation or a `C:` symlink in the database directory |
 | Database fixture pattern | `CueGen.Test/Tests.cs`, `CueGen.Test/test.db` | Import integration and rollback tests | Tests against a live `master.db` |
 | Golden snapshot normalization | `CueGen.Test/Tests.cs` (`ReplaceJson`, `AssertContent`) | Stable assertions over IDs/dates | Brittle raw snapshots |
 

@@ -8,11 +8,13 @@ namespace CueGen.Workflow
         public const string FileGlobVariable = "REKORDBOT_FILE_GLOB";
         public const string DryRunVariable = "REKORDBOT_DRY_RUN";
         public const string TaxonomyPathVariable = "REKORDBOT_TAXONOMY_PATH";
+        public const string PathMapVariable = "REKORDBOT_PATH_MAP";
 
         public string DatabasePath { get; private set; }
         public string FileGlob { get; private set; }
         public bool? DryRun { get; private set; }
         public string TaxonomyPath { get; private set; }
+        public WorkflowPathMap PathMap { get; private set; } = WorkflowPathMap.Empty;
 
         public bool WorkflowHotCuesEnabled =>
             DatabasePath != null && FileGlob != null;
@@ -39,6 +41,8 @@ namespace CueGen.Workflow
             if (dryRun != null)
                 result.DryRun = ParseBoolean(DryRunVariable, dryRun);
 
+            result.PathMap = WorkflowPathMap.Parse(readVariable(PathMapVariable), PathMapVariable);
+
             return result;
         }
 
@@ -55,6 +59,8 @@ namespace CueGen.Workflow
             }
             if (DryRun.HasValue)
                 config.DryRun = DryRun.Value;
+            if (!PathMap.IsEmpty)
+                config.PathMap = PathMap;
         }
 
         private static string Normalize(string value)

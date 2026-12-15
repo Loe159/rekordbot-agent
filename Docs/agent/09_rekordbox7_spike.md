@@ -40,7 +40,7 @@ Each item needs its own follow-up with tests; none is fixed by this spike.
 - **`Content.SetBeats`** is unused, writes `PQTZ` only, overwrites the only copy of the `.DAT` in place, and keeps no backup.
 - **`.2EX` files** and any ANLZ tag introduced after the fixtures are untested.
 - **Default paths outside Windows** point at macOS (`$HOME/Library/Pioneer/...` in `CueGen.Console/Program.cs` and `CueGen/Content.cs:137`, `:229`). Always pass `--db`; ANLZ files then resolve from `<db dir>/share/` first.
-- **Windows paths in a Wine library.** `djmdContent.FolderPath` values will be `C:\...` or `Z:\...`. A native Linux agent must translate them before opening audio files.
+- **Windows paths in a Wine library.** `djmdContent.FolderPath` values will be `C:\...` or `Z:\...`. A native Linux agent must translate them before opening audio files. Done for the workflow import, Airtable catalog and workflow hot cues with `--path-map C:=$WINEPREFIX/drive_c` / `REKORDBOT_PATH_MAP` (`CueGen/workflow/workflow_path_map.cs`, issue #9); the legacy Mixed In Key generator still uses the stored path.
 - **`Insert` leaves unmapped Rekordbox 7 columns at their SQL defaults.** `Update` writes only mapped columns, so updates preserve them (proved), but newly inserted rows (cues, tags, playlists) may miss values Rekordbox 7 expects.
 - **Hardcoded SQLCipher key in a public repository** (`CueGen/Generator.cs`). The value is publicly known, but it must never be copied into docs, logs or tests; tests reach it only through `Generator.ConnectionString`.
 - **Rekordbox process detection** (`RekordboxSafety.IsRekordboxRunning`) looks for `rekordbox`/`rekordbox.exe`. Under Wine the process name must be checked (manual step 1).
@@ -59,7 +59,7 @@ Why:
 - `master.db` and `share/` are plain files in the prefix; no Windows API is needed to read them.
 - Scheduling, updates and the Nix dev shell work as for any Linux service, and the agent stays out of the prefix Rekordbox runs in.
 
-Costs: a small Wine path mapper for audio-file access (follow-up) and a Wine-aware Rekordbox process check.
+Costs: a Wine path map for audio-file access (`--path-map`, see `06_build_test_run.md`) and a Wine-aware Rekordbox process check (follow-up).
 
 Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harder to automate, and shares the prefix with Rekordbox.
 

@@ -92,6 +92,12 @@ namespace CueGen
         public bool GenerateWorkflowHotCues { get; set; }
 
         public bool PreserveWorkflowPlacements { get; set; }
+
+        /// <summary>
+        /// Gets or sets the map from Windows drive letters in Rekordbox track paths to local directories
+        /// (for a Rekordbox library running under Wine).
+        /// </summary>
+        public Workflow.WorkflowPathMap PathMap { get; set; } = Workflow.WorkflowPathMap.Empty;
         /// <summary>
         /// Gets or sets a value indicating whether to remove all generated cue points.
         /// </summary>

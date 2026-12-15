@@ -50,6 +50,40 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void PathMapVariableIsParsedAndApplied()
+        {
+            var environment = WorkflowEnvironmentConfiguration.Load(name =>
+                name == WorkflowEnvironmentConfiguration.PathMapVariable ? " C:=/wine/drive_c ; Z:=/ " : null);
+            var config = new Config();
+
+            environment.Apply(config);
+
+            Assert.That(config.PathMap.Map("C:/users/dj/a.mp3"), Is.EqualTo("/wine/drive_c/users/dj/a.mp3"));
+            Assert.That(config.PathMap.Map("Z:/mnt/a.mp3"), Is.EqualTo("/mnt/a.mp3"));
+            Assert.That(config.GenerateWorkflowHotCues, Is.False);
+        }
+
+        [Test]
+        public void InvalidPathMapValueIsRejectedNamingTheVariable()
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                WorkflowEnvironmentConfiguration.Load(name =>
+                    name == WorkflowEnvironmentConfiguration.PathMapVariable ? "C:=relative" : null));
+
+            Assert.That(error.Message, Does.Contain(WorkflowEnvironmentConfiguration.PathMapVariable));
+        }
+
+        [Test]
+        public void MissingPathMapKeepsEmptyMap()
+        {
+            var config = new Config();
+
+            WorkflowEnvironmentConfiguration.Load(_ => null).Apply(config);
+
+            Assert.That(config.PathMap.IsEmpty, Is.True);
+        }
+
+        [Test]
         public void EmptyEnvironmentLeavesExistingConfigurationUntouched()
         {
             var config = new Config

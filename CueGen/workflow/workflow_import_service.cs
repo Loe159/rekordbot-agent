@@ -16,13 +16,14 @@ namespace CueGen.Workflow
         private readonly Config config;
         private readonly WorkflowTaxonomy taxonomy;
         private readonly WorkflowImportValidator validator;
-        private readonly WorkflowTrackResolver resolver = new();
+        private readonly WorkflowTrackResolver resolver;
 
         public WorkflowImportService(Config config, WorkflowTaxonomy taxonomy = null)
         {
             this.config = config ?? throw new ArgumentNullException(nameof(config));
             this.taxonomy = taxonomy ?? WorkflowTaxonomy.LoadDefault();
             validator = new WorkflowImportValidator(this.taxonomy);
+            resolver = new WorkflowTrackResolver(config.PathMap);
         }
 
         public WorkflowImportResult ImportFile(string importPath)

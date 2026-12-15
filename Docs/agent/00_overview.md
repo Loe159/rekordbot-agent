@@ -44,5 +44,5 @@ The target workflow is documented in the `rekordbox-ai-worflow` README. Its desi
 - The current generator can read Rekordbox content, tags, beats, and phrases, and can write cues, track color, and My Tags.
 - It has no status state machine, mood model, 1-5 rating writer, playlist writer, or READY gate.
 - .NET SDK 8.0.423 is installed in `@DEPENDENCIES_ROOT/dotnet-sdk-8`; Release build succeeds.
-- All 154 NUnit tests pass (`nix develop`, Linux).
+- All 191 NUnit tests pass (`nix develop`, Linux).
 - Source files needed by tracked code still need to be committed before a clean clone is reproducible.

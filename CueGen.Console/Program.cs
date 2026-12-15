@@ -6,6 +6,7 @@ using NLog;
 using NLog.Config;
 using NLog.Targets;
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -49,6 +50,7 @@ namespace CueGen.Console
                 var phraseNames = "";
                 var phraseOrder = "";
                 var logToConsole = true;
+                var pathMaps = new List<string>();
 
                 logConfig.AddRule(logLevel, LogLevel.Fatal, logConsole);
 
@@ -75,6 +77,7 @@ namespace CueGen.Console
                         { "workflow-hotcues|generate-workflow-hotcues", "Generate deterministic workflow Hot Cues and Memory Cues for tracks selected by --glob", v => program.Config.GenerateWorkflowHotCues = v != null },
                         { "preserve-workflow-placements", "Update workflow B/F/H while preserving other existing managed Hot Cues and all Memory Cues", v => program.Config.PreserveWorkflowPlacements = v != null },
                         { "taxonomy=", "Workflow 2.0 taxonomy JSON (default is embedded)", v => program.TaxonomyPath = v },
+                        { "path-map=", "Map a Windows drive in Rekordbox track paths to a local directory, e.g. C:=/home/me/.wine/drive_c (repeatable, ';' separates several; overrides REKORDBOT_PATH_MAP)", v => pathMaps.Add(v) },
                         { "hc|hotcues", "Create hot cue points instead of memory cue points", v => program.Config.HotCues = v != null },
                         { "m|merge", "Merge with existing cue points (default is enabled)", v => program.Config.Merge = v != null },
                         { "d|distance=", "Minimum distance in bars to existing cue points (default is 4)", (int v) => program.Config.MinDistanceBars = v },
@@ -122,6 +125,10 @@ namespace CueGen.Console
                         ShowHelp(options);
                         return 0;
                     }
+
+                    if (pathMaps.Count > 0)
+                        program.Config.PathMap = program.Config.PathMap.Override(
+                            WorkflowPathMap.Parse(string.Join(";", pathMaps), "--path-map"));
 
                     if (!logToConsole)
                     {
