@@ -23,6 +23,7 @@ namespace CueGen.Console
         bool ReportProgress = true;
         bool AirtableSync;
         bool DeactivateGeneratedLoops;
+        bool RekordboxReport;
         string ImportPath;
         string TaxonomyPath;
 
@@ -68,6 +69,7 @@ namespace CueGen.Console
                         { "h|help", "Show this message and exit", v => showHelp = v != null },
                         { "dryrun", "Do not alter Rekordbox database, only perform a test run", v => program.Config.DryRun = v != null },
                         { "deactivate-generated-loops", "Disable automatic activation of RekordBot loops without moving cues", v => program.DeactivateGeneratedLoops = v != null },
+                        { "rekordbox-report", "Print a read-only schema compatibility report for the database and exit (exit code 2 if not write compatible)", v => program.RekordboxReport = v != null },
                         { "import=", "Import one RekordBot workflow 2.0 metadata document", v => program.ImportPath = v },
                         { "airtable-sync", "Import Airtable tracks waiting for Rekordbox preparation", v => program.AirtableSync = v != null },
                         { "workflow-hotcues|generate-workflow-hotcues", "Generate deterministic workflow Hot Cues and Memory Cues for tracks selected by --glob", v => program.Config.GenerateWorkflowHotCues = v != null },
@@ -180,7 +182,10 @@ namespace CueGen.Console
                     return 1;
                 }
 
-                return program.Generate() ? 0 : 1;
+                if (program.RekordboxReport)
+                    program.Config.DryRun = true;
+
+                return program.Generate() ? 0 : program.RekordboxReport ? 2 : 1;
             }
             catch (Exception ex)
             {
@@ -237,6 +242,14 @@ namespace CueGen.Console
 
         static string Version => typeof(Generator).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>().Version;
 
+        bool WriteRekordboxReport()
+        {
+            using var db = new SQLite.SQLiteConnection(new Generator(Config).ConnectionString);
+            var report = RekordboxSchemaReport.Inspect(db);
+            System.Console.Out.Write(report.ToText());
+            return report.IsWriteCompatible;
+        }
+
         bool Generate()
         {
             Log.Info("Starting CueGen version {version}", Version);
@@ -258,6 +271,9 @@ namespace CueGen.Console
             }
 
             Config.DatabasePath = RekordboxSafety.ValidateDatabase(Config.DatabasePath);
+
+            if (RekordboxReport)
+                return WriteRekordboxReport();
 
             if (DeactivateGeneratedLoops && (AirtableSync || !string.IsNullOrWhiteSpace(ImportPath) || Config.GenerateWorkflowHotCues))
             {
