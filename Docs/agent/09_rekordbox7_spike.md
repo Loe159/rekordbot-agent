@@ -68,12 +68,13 @@ Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harde
 1. Quit Rekordbox and confirm no Rekordbox process remains: `pgrep -fa rekordbox`. Note the process name shown, for the `IsRekordboxRunning` check.
 2. Copy the library directory, including `master.db`, any `master.db-wal`/`master.db-shm`, `masterPlaylists6.xml` and `share/`:
    `cp -a "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer/rekordbox" /tmp/rb7-copy`
-3. In this repository, inside `nix develop`, run the read-only report on the copy:
-   `dotnet run --project CueGen.Console -- --db /tmp/rb7-copy/master.db --rekordbox-report; echo "exit=$?"`
-   The output contains table and column names, row counts and version numbers only. Paste it and the exit code into the issue. `file is not a database` means Rekordbox 7.2.20 uses a different key.
+3. In this repository, inside `nix develop`, build the CLI and run the read-only report on the copy:
+   `dotnet build CueGen.Console`
+   `dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --db /tmp/rb7-copy/master.db --rekordbox-report; echo "exit=$?"`
+   Running the DLL through `dotnet` avoids the native launcher (apphost) that NixOS cannot start (stub-ld) and keeps build warnings out of the report; `dotnet run --project CueGen.Console -- …` also works. The output contains table and column names, row counts and version numbers only. Paste it and the exit code into the issue. `file is not a database` means Rekordbox 7.2.20 uses a different key.
 4. Write test on one throwaway track:
    - back up the live directory: `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -czf ~/rekordbox-backup-$(date +%F).tgz rekordbox`;
-   - with Rekordbox closed, run a dry-run import of one test-track document (`--dryrun --import <file> --db <live master.db>`), then the real import with `-b`;
+   - with Rekordbox closed, run a dry-run import of one test-track document (`dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --dryrun --import <file> --db <live master.db>`), then the real import with `-b`;
    - start Rekordbox 7 and check: hot cues (slots, colors, names), memory cues, loop state, track color, rating, My Tags, playlist membership, beatgrid and phrases unchanged;
    - check that Rekordbox reports no database error and that the track still exports to USB.
 5. If anything is wrong, quit Rekordbox and restore the backup: move the live `rekordbox` directory aside, then `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -xzf ~/rekordbox-backup-<date>.tgz`.

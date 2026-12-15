@@ -75,11 +75,16 @@ The CI file also publishes `osx-x64` with the same flags. Packaging additionally
 
 ## Run locally
 
-`README.md` documents use of the published `CueGen.Console` executable and its options. A source-run command is not explicitly documented. The conventional command below is therefore uncertain until an SDK is installed:
+`README.md` documents use of the published `CueGen.Console` executable and its options. From source, build the console project and run its DLL through `dotnet`:
 
-```powershell
-dotnet run --project CueGen.Console -- --help
+```sh
+dotnet build CueGen.Console
+dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --help
 ```
+
+A Release build writes to `CueGen.Console/bin/Release/net6.0/` instead. `dotnet run --project CueGen.Console -- --help` is equivalent.
+
+`CueGen.Console.csproj` sets `UseAppHost=false` for builds without a runtime identifier, so they produce no native launcher (apphost): NixOS cannot start it (stub-ld). `dotnet publish -r <rid>` still produces the `CueGen.Console`/`CueGen.Console.exe` executable.
 
 For any real database operation, first use `--dryrun`, pass an explicit copied database with `--database`, and verify that the selected feature actually honors dry-run. Stem operations currently do not fully honor it.
 
@@ -96,7 +101,8 @@ For any real database operation, first use `--dryrun`, pass an explicit copied d
 The SQLCipher native library bundled with `sqlite-net-sqlcipher` opens encrypted Rekordbox databases on Linux. To check a **copy** of a Rekordbox 6/7 database before writing to it:
 
 ```sh
-dotnet run --project CueGen.Console -- --db /tmp/rb7-copy/master.db --rekordbox-report
+dotnet build CueGen.Console
+dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --db /tmp/rb7-copy/master.db --rekordbox-report
 ```
 
 The command opens the database read-only, skips the backup requirement, prints table/column names, row counts, `DBVersion` and USN counters (never row values), and exits 0 when every mapped table and column exists, 2 otherwise. On Linux always pass `--db`: the default path is the macOS one. See `Docs/agent/09_rekordbox7_spike.md`.
