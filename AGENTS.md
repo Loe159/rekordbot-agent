@@ -1,6 +1,6 @@
-# RekordBot agent instructions
+# rekordbot-agent instructions
 
-RekordBot is a .NET CLI that reads audio/Rekordbox analysis and writes cues and metadata directly to a Rekordbox 6 database.
+rekordbot-agent (formerly RekordBot, a CueGen fork) is a .NET CLI that reads audio/Rekordbox analysis and writes cues and metadata directly to a Rekordbox 6 database.
 
 ## Before coding
 
@@ -22,8 +22,13 @@ RekordBot is a .NET CLI that reads audio/Rekordbox analysis and writes cues and 
 
 ## Commands
 
+- Enter the toolchain: `nix develop` (.NET SDK 8, `DOTNET_ROLL_FORWARD=Major` so the net6.0 tests run)
 - Restore: `dotnet restore`
 - Build: `dotnet build -c Release`
-- Test: `dotnet test /p:CollectCoverage=true CueGen.Test\CueGen.Test.csproj`
+- Test: `dotnet test CueGen.Test/CueGen.Test.csproj` (131 tests, passes on Linux)
 
-The isolated SDK is at `@DEPENDENCIES_ROOT/dotnet-sdk-8`. See `Docs/agent/06_build_test_run.md` for environment variables and caveats.
+See `Docs/agent/06_build_test_run.md` for environment variables and caveats.
+
+## Rekordbot V2 role
+
+This repo is the PC agent of the Rekordbot V2 platform (server: `rekordbot-server`, data: `rekordbot-data`). It pulls validated tracks from the server and applies them to Rekordbox. The owner runs Rekordbox 7.2.20 under Wine (its database lives in the Wine prefix), while the existing code targets Rekordbox 6, so Rekordbox 7 support starts with a spike. Factory work follows `docs/agents/FACTORY.md`.
