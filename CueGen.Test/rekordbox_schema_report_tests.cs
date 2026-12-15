@@ -48,6 +48,7 @@ namespace CueGen.Test
             db.CreateTable<Playlist>();
             db.CreateTable<SongPlaylist>();
             db.CreateTable<Key>();
+            db.CreateTable<Genre>();
             db.Execute("CREATE TABLE djmdProperty (DBID VARCHAR(255) PRIMARY KEY, DBVersion VARCHAR(255))");
             db.Execute("INSERT INTO djmdProperty (DBID, DBVersion) VALUES ('1', '6000')");
             db.Execute("CREATE TABLE agentRegistry (registry_id VARCHAR(255) PRIMARY KEY, int_1 INTEGER)");
@@ -66,6 +67,7 @@ namespace CueGen.Test
             Assert.IsNull(report.LocalUpdateCount);
             Assert.IsFalse(report.Tables.Single(t => t.Name == "djmdPlaylist").Exists);
             Assert.IsFalse(report.Tables.Single(t => t.Name == "djmdSongPlaylist").Exists);
+            Assert.IsFalse(report.Tables.Single(t => t.Name == "djmdGenre").Exists);
             Assert.IsTrue(report.Tables.Single(t => t.Name == "djmdContent").Exists);
             Assert.IsFalse(report.IsWriteCompatible);
             StringAssert.Contains("djmdPlaylist: MISSING TABLE", report.ToText());

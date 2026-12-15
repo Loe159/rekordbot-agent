@@ -25,7 +25,7 @@ namespace CueGen
         static readonly Type[] MappedTypes =
         {
             typeof(Content), typeof(Artist), typeof(Cue), typeof(ContentCue), typeof(MyTag),
-            typeof(SongMyTag), typeof(Playlist), typeof(SongPlaylist), typeof(Key)
+            typeof(SongMyTag), typeof(Playlist), typeof(SongPlaylist), typeof(Key), typeof(Genre)
         };
 
         public string DbVersion { get; private set; }

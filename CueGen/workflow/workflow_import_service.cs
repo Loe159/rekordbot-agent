@@ -109,6 +109,13 @@ namespace CueGen.Workflow
             if (document.Energy.HasValue)
                 AddScalarChange(changes, "energy", content.Rating, document.Energy.Value);
 
+            var genre = DesiredGenreColumn(document);
+            if (genre != null)
+            {
+                repository.ValidateGenrePreflight(genre);
+                AddScalarChange(changes, "genre", repository.GetGenreName(content), genre);
+            }
+
             AddTagChange(
                 changes,
                 repository,
@@ -137,7 +144,9 @@ namespace CueGen.Workflow
             WorkflowReviewDisposition reviewDisposition)
         {
             var colorId = document.Mood == null ? null : GetMood(document.Mood).ColorId;
-            repository.UpdateMetadata(content, colorId, document.Energy);
+            var genre = DesiredGenreColumn(document);
+            var genreId = genre == null ? null : repository.EnsureGenre(genre);
+            repository.UpdateMetadata(content, colorId, document.Energy, genreId);
             repository.SyncCategory(
                 content.ID,
                 taxonomy.Categories.Status,
@@ -231,6 +240,15 @@ namespace CueGen.Workflow
         {
             return taxonomy.Moods.Single(mapping =>
                 mapping.Color == mood.Color && mapping.Label == mood.Label);
+        }
+
+        // Rekordbox has a single Genre column: it gets the primary (first) genre, the full set stays in My Tags.
+        private string DesiredGenreColumn(WorkflowImportDocument document)
+        {
+            if (!config.WriteGenreColumn || document.MyTags?.Genres == null || document.MyTags.Genres.Count == 0)
+                return null;
+
+            return document.MyTags.Genres[0];
         }
 
         private static void AddScalarChange(

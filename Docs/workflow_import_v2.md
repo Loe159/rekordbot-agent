@@ -114,6 +114,20 @@ identity verifier must match. The metadata import synchronizes only the `Status`
 associations for that track. Other My Tag categories and all global tag
 definitions are preserved.
 
+### Rekordbox Genre column (opt-in)
+
+`--write-genre` (with `--import`, `--airtable-sync` or `--workflow-hotcues`) also
+writes the first entry of `my_tags.genres` to the track's Rekordbox Genre column
+(`djmdContent.GenreID` → `djmdGenre`). The full list stays in the `Genre` My Tags.
+An existing genre with exactly that name is reused; otherwise one `djmdGenre` row is
+added. Genre rows are never renamed or deleted. A different existing genre on the
+track is replaced, and the dry run shows it as a `genre` change. An absent or empty
+list leaves the column alone. A missing `djmdGenre` table or `GenreID` column, or two
+genres with the same name, stop the import before any write. The change runs in the
+same transaction as rating and color and sends the track to `À vérifier`. It is off
+by default because it is not yet verified on Rekordbox 7
+(`Docs/agent/09_rekordbox7_spike.md`, manual step 4).
+
 `status` is the next preparation step. Progressive documents may omit
 `beatgrid_verified`, `quantize_verified`, and `hot_cues`. A document with
 `status: "Hot Cues"` may carry a partial cue set while the track is still being
