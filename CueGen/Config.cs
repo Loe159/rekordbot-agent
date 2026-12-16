@@ -56,6 +56,11 @@ namespace CueGen
         /// </value>
         public bool DryRun { get; set; }
         /// <summary>
+        /// Gets or sets a value indicating whether workflow imports write the primary genre to the Rekordbox Genre column
+        /// (djmdGenre / djmdContent.GenreID). Off by default: unverified on Rekordbox 7.
+        /// </summary>
+        public bool WriteGenreColumn { get; set; }
+        /// <summary>
         /// Gets or sets the colors to use for cue points.
         /// </summary>
         /// <value>

@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 191 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 201 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -86,7 +86,7 @@ A Release build writes to `CueGen.Console/bin/Release/net6.0/` instead. `dotnet 
 
 `CueGen.Console.csproj` sets `UseAppHost=false` for builds without a runtime identifier, so they produce no native launcher (apphost): NixOS cannot start it (stub-ld). `dotnet publish -r <rid>` still produces the `CueGen.Console`/`CueGen.Console.exe` executable.
 
-For any real database operation, first use `--dryrun`, pass an explicit copied database with `--database`, and verify that the selected feature actually honors dry-run. Stem operations currently do not fully honor it.
+For any real database operation, first use `--dryrun`, pass an explicit copied database with `--database`, and verify that the selected feature actually honors dry-run. Stem operations currently do not fully honor it. `--write-genre` (Genre column, off by default) honors `--dryrun` but is unverified on Rekordbox 7; see `Docs/workflow_import_v2.md`.
 
 ## Configuration inputs
 

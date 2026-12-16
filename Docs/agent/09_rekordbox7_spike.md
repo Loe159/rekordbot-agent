@@ -7,7 +7,7 @@ No test in this repository touches a real Rekordbox database, a Wine prefix, or 
 ## 1. Answer summary
 
 - **The existing C# stack opens a Rekordbox SQLCipher 4 database natively on Linux, with no code change.** `Generator.ConnectionString` (`CueGen/Generator.cs`) passes the Rekordbox key through `sqlite-net-sqlcipher`; the bundled native library reports `cipher_version` 4.x on Linux. Proof: `SqlCipherDatabaseRoundTripsWithRekordboxSettingsOnThisPlatform`.
-- **Whether Rekordbox 7.2.20 still uses the same key and a compatible schema is not provable here.** The fixture `CueGen.Test/test.db` is a hand-made, unencrypted subset (no `djmdProperty`, `agentRegistry`, `djmdGenre`, `djmdColor` or playlist tables). The new read-only `--rekordbox-report` command answers both on a copy of the owner's database: a wrong key fails the open with `file is not a database`; a schema gap is listed per table and column and gives exit code 2.
+- **Whether Rekordbox 7.2.20 still uses the same key and a compatible schema is not provable here.** The fixture `CueGen.Test/test.db` is a hand-made, unencrypted subset (no `djmdProperty`, `agentRegistry`, `djmdGenre`, `djmdColor` or playlist tables). The new read-only `--rekordbox-report` command answers both on a copy of the owner's database: a wrong key fails the open with `file is not a database`; a schema gap is listed per table and column and gives exit code 2. The report also checks `djmdGenre` since the opt-in Genre column write (issue #8).
 - **pyrekordbox is not needed.** It is a useful public reference for the Rekordbox 6/7 DDL, key handling and USN rules, but this agent already opens the database in .NET. Adding Python to the .NET agent would duplicate the persistence layer.
 - **ANLZ parsing is lossless on the available fixtures.** Every `.DAT`/`.EXT` fixture round-trips byte for byte; unknown sections such as `PQT2` survive unchanged. Fixtures are Rekordbox 6-era files; Rekordbox 7 `.2EX` files and newer tags are unproven.
 - **Recommendation: run the agent as a native Linux build** against the database files inside the Wine prefix, not as the Windows build inside Wine (section 4).
@@ -18,25 +18,25 @@ No test in this repository touches a real Rekordbox database, a Wine prefix, or 
 
 | Item | Storage | Current code | Proof | Risk |
 |---|---|---|---|---|
-| Metadata: rating (energy), track color | `djmdContent.Rating`, `djmdContent.ColorID` | Write: `RekordboxWorkflowRepository.UpdateMetadata` (`CueGen/workflow/rekordbox_workflow_repository.cs:473`) | `MetadataUpdatePreservesColumnsUnknownToModels` (unmapped columns survive an update); manual step 4 | USN counter gap (section 3) |
+| Metadata: rating (energy), track color | `djmdContent.Rating`, `djmdContent.ColorID` | Write: `RekordboxWorkflowRepository.UpdateMetadata` (`CueGen/workflow/rekordbox_workflow_repository.cs:513`) | `MetadataUpdatePreservesColumnsUnknownToModels` (unmapped columns survive an update); manual step 4 | USN counter gap (section 3) |
 | Metadata: title, comment, artist | `djmdContent`, `djmdArtist` | Read only in the workflow path | `--rekordbox-report` lists any mapped column missing in Rekordbox 7; manual step 3 | None written today |
-| Genres | `djmdGenre` + `djmdContent.GenreID` | **None.** No `djmdGenre` model; the legacy `GetOrCreateGenre` is commented out (`CueGen/Generator.cs:1239-1408`) | — | Needs a model and tests before any write |
-| My Tags | `djmdMyTag`, `djmdSongMyTag` | Write: `SyncCategory` (`rekordbox_workflow_repository.cs:496`) | `workflow_import_tests.cs`; manual step 4 | USN counter gap |
-| Hot cues | `djmdCue` rows + `contentCue` JSON cache; device copies in ANLZ `PCOB`/`PCO2` | Write DB only: `SyncHotCues` (`:298`), `ContentCue.SetCues` (`CueGen/ContentCue.cs:20`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | ANLZ cue copies not updated; Rekordbox 7 may expect different cue columns (report) |
-| Memory cues | Same as hot cues | Write DB only: `SyncMemoryCues` (`:401`) | `workflow_memory_cue_rule_engine_tests.cs`, `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
-| Loops | `djmdCue` (`OutMsec`, `ActiveLoop`, `BeatLoopSize`) | Write: cue sync, `DisableManagedAutomaticLoops` (`:224`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
+| Genres (Genre column) | `djmdGenre` + `djmdContent.GenreID` | Opt-in write (`--write-genre`, issue #8): `RekordboxWorkflowRepository.EnsureGenre` / `UpdateMetadata`, model `CueGen/Genre.cs`. Off by default | `CueGen.Test/workflow_genre_tests.cs` (fixture schema, not real Rekordbox 7 DDL); manual step 4 | Rekordbox 7 `djmdGenre` columns unverified; same USN counter gap |
+| My Tags | `djmdMyTag`, `djmdSongMyTag` | Write: `SyncCategory` (`rekordbox_workflow_repository.cs:542`) | `workflow_import_tests.cs`; manual step 4 | USN counter gap |
+| Hot cues | `djmdCue` rows + `contentCue` JSON cache; device copies in ANLZ `PCOB`/`PCO2` | Write DB only: `SyncHotCues` (`:301`), `ContentCue.SetCues` (`CueGen/ContentCue.cs:20`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | ANLZ cue copies not updated; Rekordbox 7 may expect different cue columns (report) |
+| Memory cues | Same as hot cues | Write DB only: `SyncMemoryCues` (`:404`) | `workflow_memory_cue_rule_engine_tests.cs`, `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
+| Loops | `djmdCue` (`OutMsec`, `ActiveLoop`, `BeatLoopSize`) | Write: cue sync, `DisableManagedAutomaticLoops` (`:227`) | `workflow_hot_cue_generation_service_tests.cs`; manual step 4 | Same as hot cues |
 | Beatgrid | ANLZ `PQTZ` (`.DAT`); `PQT2` (`.EXT`, not interpreted) | `Content.GetBeats`/`SetBeats` (`CueGen/Content.cs:168`, `:183`). `SetBeats` has no caller, rewrites `.DAT` only, in place, without backup | `BeatGridEditOnlyChangesPqtzSection`, `ExtFileKeepsUnknownPqt2SectionThroughRoundTrip` | `PQT2` would disagree with an edited `PQTZ`; do not write beatgrids until fixed |
 | Phrases | ANLZ `PSSI` (`.EXT`) | Read only: `WorkflowPhraseAnalysisReader.Read` (`CueGen/workflow/workflow_phrase_analysis_reader.cs:10`), `Content.GetAnlz` | `AnlzFixturesRoundTripByteForByte` | Rekordbox 6+ may mask `PSSI`; fixtures parse unmasked; verify on a Rekordbox 7 file |
 | Cue color | `djmdCue.Color`, `ColorTableIndex` | Write with cue sync | `workflow_hot_cue_generation_service_tests.cs` | — |
-| Playlists | `djmdPlaylist`, `djmdSongPlaylist`; `masterPlaylists6.xml` beside `master.db` | Write DB only: `SyncPlaylists` (`:123`) | `workflow_playlist_tests.cs`; manual step 6 | `masterPlaylists6.xml` never updated; Rekordbox may not show new playlists |
+| Playlists | `djmdPlaylist`, `djmdSongPlaylist`; `masterPlaylists6.xml` beside `master.db` | Write DB only: `SyncPlaylists` (`:126`) | `workflow_playlist_tests.cs`; manual step 6 | `masterPlaylists6.xml` never updated; Rekordbox may not show new playlists |
 
 ## 3. Gaps and risks for Rekordbox 7
 
 Each item needs its own follow-up with tests; none is fixed by this spike.
 
-- **USN counter.** `RekordboxWorkflowRepository` seeds `rb_local_usn` from each table's `MAX(rb_local_usn) + 1` (`rekordbox_workflow_repository.cs:19-56`) and never reads or bumps `agentRegistry.localUpdateCount`, which Rekordbox uses as the global counter. Rekordbox may later reuse USNs we wrote, or ignore our rows during sync. `--rekordbox-report` prints both values so the drift is visible.
+- **USN counter.** `RekordboxWorkflowRepository` seeds `rb_local_usn` from each table's `MAX(rb_local_usn) + 1` (`rekordbox_workflow_repository.cs:19-60`) and never reads or bumps `agentRegistry.localUpdateCount`, which Rekordbox uses as the global counter. Rekordbox may later reuse USNs we wrote, or ignore our rows during sync. `--rekordbox-report` prints both values so the drift is visible.
 - **`masterPlaylists6.xml`** is not updated when playlists are created.
-- **No Genre model** (see matrix).
+- **Genre column write is unverified on Rekordbox 7.** `--write-genre` inserts `djmdGenre` rows with only the mapped columns; extra Rekordbox 7 columns get their SQL defaults (same as any `Insert`). Keep it off until manual step 4 passes.
 - **`Content.SetBeats`** is unused, writes `PQTZ` only, overwrites the only copy of the `.DAT` in place, and keeps no backup.
 - **`.2EX` files** and any ANLZ tag introduced after the fixtures are untested.
 - **Default paths outside Windows** point at macOS (`$HOME/Library/Pioneer/...` in `CueGen.Console/Program.cs` and `CueGen/Content.cs:137`, `:229`). Always pass `--db`; ANLZ files then resolve from `<db dir>/share/` first.
@@ -76,7 +76,8 @@ Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harde
    - back up the live directory: `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -czf ~/rekordbox-backup-$(date +%F).tgz rekordbox`;
    - with Rekordbox closed, run a dry-run import of one test-track document (`dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --dryrun --import <file> --db <live master.db>`), then the real import with `-b`;
    - start Rekordbox 7 and check: hot cues (slots, colors, names), memory cues, loop state, track color, rating, My Tags, playlist membership, beatgrid and phrases unchanged;
-   - check that Rekordbox reports no database error and that the track still exports to USB.
+   - check that Rekordbox reports no database error and that the track still exports to USB;
+   - Genre column (issue #8): repeat the dry run with `--write-genre` and check the JSON result has a `genre` change whose `After` is the first genre; run it for real, then check in Rekordbox 7 that the track's Genre column, the Genre browser filter and search show that genre, and that other tracks' genres did not change; run the same import again and check it reports no `genre` change.
 5. If anything is wrong, quit Rekordbox and restore the backup: move the live `rekordbox` directory aside, then `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -xzf ~/rekordbox-backup-<date>.tgz`.
 6. Report which items Rekordbox 7 showed correctly, and whether a new playlist appears without changes to `masterPlaylists6.xml`.
 
@@ -89,6 +90,16 @@ Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harde
 - `BeatGridEditOnlyChangesPqtzSection`: editing a beat in memory persists and leaves every other section byte-identical.
 - `ExtFileKeepsUnknownPqt2SectionThroughRoundTrip`: `PQT2` is kept as an unknown section and written back unchanged.
 - `MetadataUpdatePreservesColumnsUnknownToModels`: `UpdateMetadata` keeps the value of a column the models do not map.
+
+`CueGen.Test/workflow_genre_tests.cs` (opt-in Genre column write, on a fixture `djmdGenre` created from the model):
+
+- `FlagOffLeavesGenreColumnAndTableUntouched`, `EmptyGenresLeaveGenreColumnUntouched`: without `--write-genre` or without genres nothing about the Genre column changes.
+- `DryRunReportsGenreChangeAndMutatesNothing`: the dry run lists `genre` before/after and the database is byte-identical.
+- `ImportWritesPrimaryGenreOnceAndIsIdempotent`: only the first genre is written, as one new row (next numeric ID and USN); a second import changes nothing.
+- `ImportReusesExistingGenreRowByExactName`, `ChangingGenreKeepsPreviousGenreRowAndOtherTracks`: existing rows are reused by exact name and never renamed or deleted; other tracks keep their genre.
+- `WriteFailureRollsBackGenreRowAndColumn`: a failure later in the track transaction leaves no new genre row and the old `GenreID`.
+- `GenreWritePreservesColumnsUnknownToModels`: unmapped columns of `djmdGenre` and `djmdContent` keep their values.
+- `MissingGenreTableFailsBeforeMutation`, `DuplicateGenreNamesFailBeforeMutation`: the import stops before any write.
 
 `CueGen.Test/rekordbox_schema_report_tests.cs` (logic of `RekordboxSchemaReport`, on hand-built schemas, not real Rekordbox 7 DDL):
 

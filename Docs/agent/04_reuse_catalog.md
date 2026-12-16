@@ -3,7 +3,7 @@
 | Existing item | Location | Reuse for | Do not duplicate |
 |---|---|---|---|
 | Rekordbox track aggregate loader | `CueGen/Generator.cs` (`GetContents`) | Resolve contents with artist, cues, content cues, and My Tags | New ad hoc joins over the same tables |
-| Rekordbox table models | `CueGen/Content.cs`, `Cue.cs`, `ContentCue.cs`, `MyTag.cs`, `SongMyTag.cs`, `CommonTable.cs` | Any database import repository | Parallel import-only table models |
+| Rekordbox table models | `CueGen/Content.cs`, `Cue.cs`, `ContentCue.cs`, `MyTag.cs`, `SongMyTag.cs`, `Genre.cs`, `CommonTable.cs` | Any database import repository | Parallel import-only table models |
 | Cue JSON serialization | `CueGen/ContentCue.cs` | Refresh the `contentCue` aggregate after cue changes | A second date/JSON format |
 | ANLZ loader/cache | `CueGen/Content.cs` (`GetAnlz`, `GetBeats`) | Beatgrid and phrase validation | Independent binary readers |
 | ANLZ format model | `CueGen/Analysis/` | Read beats, phrases, and existing cue sections | Reimplementing FourCC parsing |

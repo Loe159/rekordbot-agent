@@ -15,6 +15,7 @@ namespace CueGen.Workflow
         private readonly IList<ContentCue> contentCues;
         private IList<Playlist> playlists;
         private IList<SongPlaylist> playlistRelations;
+        private IList<Genre> genres;
         private long nextTagId;
         private long nextTagUsn;
         private long nextRelationUsn;
@@ -25,6 +26,8 @@ namespace CueGen.Workflow
         private long nextPlaylistId;
         private long nextPlaylistUsn;
         private long nextPlaylistRelationUsn;
+        private long nextGenreId;
+        private long nextGenreUsn;
 
         private const string WorkflowPlaylistUuidPrefix = "51facbf8-0bb1-4f78-";
 
@@ -470,9 +473,52 @@ namespace CueGen.Workflow
                 .ToList();
         }
 
-        public void UpdateMetadata(Content content, string colorId, int? energy)
+        public string GetGenreName(Content content)
+        {
+            EnsureGenreState();
+            if (string.IsNullOrEmpty(content.GenreID))
+                return null;
+
+            return genres.FirstOrDefault(genre => genre.ID == content.GenreID)?.Name;
+        }
+
+        public void ValidateGenrePreflight(string name)
+        {
+            EnsureGenreState();
+            FindSingleGenre(name);
+        }
+
+        public string EnsureGenre(string name)
+        {
+            EnsureGenreState();
+            var existing = FindSingleGenre(name);
+            if (existing != null)
+                return existing.ID;
+
+            var now = DateTime.UtcNow;
+            var genre = new Genre
+            {
+                ID = (++nextGenreId).ToString(CultureInfo.InvariantCulture),
+                Name = name,
+                UUID = Guid.NewGuid().ToString(),
+                rb_local_usn = ++nextGenreUsn,
+                created_at = now,
+                updated_at = now
+            };
+            database.Insert(genre);
+            genres.Add(genre);
+            return genre.ID;
+        }
+
+        public void UpdateMetadata(Content content, string colorId, int? energy, string genreId = null)
         {
             var changed = false;
+            if (genreId != null && !string.Equals(content.GenreID, genreId, StringComparison.Ordinal))
+            {
+                content.GenreID = genreId;
+                changed = true;
+            }
+
             if (colorId != null && !string.Equals(content.ColorID, colorId, StringComparison.Ordinal))
             {
                 content.ColorID = colorId;
@@ -607,6 +653,38 @@ namespace CueGen.Workflow
                 .Select(relation => relation.rb_local_usn ?? 0L)
                 .DefaultIfEmpty(0L)
                 .Max();
+        }
+
+        private void EnsureGenreState()
+        {
+            if (genres != null)
+                return;
+
+            var tableCount = database.ExecuteScalar<int>(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'djmdGenre'");
+            if (tableCount != 1)
+                throw new InvalidOperationException("Rekordbox genre table 'djmdGenre' is unavailable; no genre was changed");
+
+            if (!database.GetTableInfo("djmdContent").Any(column => column.Name == "GenreID"))
+                throw new InvalidOperationException("Rekordbox column 'djmdContent.GenreID' is unavailable; no genre was changed");
+
+            genres = database.Table<Genre>().ToList();
+            nextGenreId = genres
+                .Select(genre => long.TryParse(genre.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0L)
+                .DefaultIfEmpty(0L)
+                .Max();
+            nextGenreUsn = genres.Select(genre => genre.rb_local_usn ?? 0L).DefaultIfEmpty(0L).Max();
+        }
+
+        private Genre FindSingleGenre(string name)
+        {
+            var matches = genres
+                .Where(genre => string.Equals(genre.Name, name, StringComparison.Ordinal))
+                .ToList();
+            if (matches.Count > 1)
+                throw new InvalidOperationException($"Multiple Rekordbox genres named '{name}' exist; no genre was changed");
+
+            return matches.SingleOrDefault();
         }
 
         private Playlist EnsurePlaylistPath(string path)
