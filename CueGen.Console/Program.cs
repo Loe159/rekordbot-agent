@@ -80,7 +80,7 @@ namespace CueGen.Console
                         { "deactivate-generated-loops", "Disable automatic activation of RekordBot loops without moving cues", v => program.DeactivateGeneratedLoops = v != null },
                         { "rekordbox-report", "Print a read-only schema compatibility report for the database and exit (exit code 2 if not write compatible)", v => program.RekordboxReport = v != null },
                         { "import=", "Import one RekordBot workflow 2.0 metadata document", v => program.ImportPath = v },
-                        { "write-genre", "With --import/--airtable-sync/--workflow-hotcues, also write the primary genre to the Rekordbox Genre column (unverified on Rekordbox 7)", v => program.Config.WriteGenreColumn = v != null },
+                        { "write-genre", "With --import/--airtable-sync/--workflow-hotcues/--sync, also write the primary genre to the Rekordbox Genre column (unverified on Rekordbox 7)", v => program.Config.WriteGenreColumn = v != null },
                         { "airtable-sync", "Import Airtable tracks waiting for Rekordbox preparation", v => program.AirtableSync = v != null },
                         { "workflow-hotcues|generate-workflow-hotcues", "Generate deterministic workflow Hot Cues and Memory Cues for tracks selected by --glob", v => program.Config.GenerateWorkflowHotCues = v != null },
                         { "preserve-workflow-placements", "Update workflow B/F/H while preserving other existing managed Hot Cues and all Memory Cues", v => program.Config.PreserveWorkflowPlacements = v != null },

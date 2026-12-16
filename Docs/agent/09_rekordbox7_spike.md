@@ -81,6 +81,16 @@ Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harde
 5. If anything is wrong, quit Rekordbox and restore the backup: move the live `rekordbox` directory aside, then `tar -C "$WINEPREFIX/drive_c/users/$USER/AppData/Roaming/Pioneer" -xzf ~/rekordbox-backup-<date>.tgz`.
 6. Report which items Rekordbox 7 showed correctly, and whether a new playlist appears without changes to `masterPlaylists6.xml`.
 
+### Sync apply on an isolated library (owner only)
+
+Use a throwaway Wine prefix or a synthetic library, never the real one, with Rekordbox closed.
+
+1. With Rekordbox running, `pgrep -fa rekordbox` must list the process, and `--sync --db <copy>` must exit 3 with `"deferred": true` and no backup. This proves Wine process detection.
+2. Quit Rekordbox, run `--sync --dryrun --db <copy>` and check the `planned` outcomes, then `--sync --db <copy>`: one `master.db.sync-backup.*.db` appears, and a second run reports nothing new (exit 0).
+3. Open the copy in Rekordbox 7: check the My Tag genres and Hot Cues on the matched tracks, and that manual cues, playlists and other tags are unchanged.
+4. Only if step 3 is clean: repeat once with `--write-genre` and check the Genre column; this is unverified on Rekordbox 7.
+5. Report the USN values from `--rekordbox-report` before and after.
+
 ## 6. Proof index
 
 `CueGen.Test/rekordbox7_compatibility_tests.cs`:
