@@ -64,7 +64,7 @@ namespace CueGen
                 state.Result = new SyncResult
                 {
                     Id = change.Id, Revision = change.Revision, Status = status, OperationId = change.Attempt,
-                    Reason = status == "applied" ? null : change.Deleted ? "Deletion not managed" :
+                    Reason = status == "applied" ? null : change.Deleted ? SyncResult.DeletionReason :
                         status == "failed" ? "Track validation or apply failed" : "No supported difference"
                 };
                 if (status == "failed") change.Attempt = null;

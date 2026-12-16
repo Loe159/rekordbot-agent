@@ -22,7 +22,7 @@ Use `--path-map` for local paths. Only unique existing tracks with matching audi
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 225 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 226 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 

@@ -90,6 +90,62 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void DeletedTrackReportDoesNotBlockNextUpsertAfterRestart()
+        {
+            var audio = Path.Combine(dir, "audio");
+            File.WriteAllText(audio, "abc");
+            using (var db = Open())
+            {
+                db.CreateTable<Genre>();
+                db.CreateTable<Artist>();
+                db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC='USABC1234567', GenreID=NULL WHERE ID='21372204'", audio);
+            }
+            var before = File.ReadAllBytes(path);
+            var reports = new List<string>();
+            int pages = 0;
+            var server = new FakeServer();
+            server.Respond = request =>
+            {
+                if (request.Content != null)
+                {
+                    var body = request.Content.ReadAsStringAsync().Result;
+                    reports.Add(body);
+                    return reports.Count switch
+                    {
+                        1 => (503, "{error:{code:'track_not_found'}}"),
+                        2 => (404, "{error:{code:'revision_not_found'}}"),
+                        3 or 4 => (404, "{error:{code:'track_not_found'}}"),
+                        _ => (201, body)
+                    };
+                }
+                if (request.RequestUri.AbsolutePath.EndsWith("changes"))
+                    return pages++ switch
+                    {
+                        0 => (200, "{next_cursor:'a',has_more:false,changes:[{track_id:'x',change:'deleted',revision:'one'}]}"),
+                        1 => (200, "{next_cursor:'b',has_more:false,changes:[{track_id:'x',change:'upsert',revision:'two'}]}"),
+                        _ => (200, "{next_cursor:'b',has_more:false,changes:[]}")
+                    };
+                return (200, "{revision:'two',track:{schema_version:2,id:'x',isrc:'USABC1234567',audio:{sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'},genres:['House']}}");
+            };
+            using var http = new System.Net.Http.HttpClient(server);
+            bool Dispatch() => SyncApply.Run(config, new Uri("https://sync.invalid"), "synthetic", 5, http, () => false, null);
+            Assert.Throws<InvalidDataException>(() => Dispatch());
+            Assert.Throws<InvalidDataException>(() => Dispatch());
+            Assert.That(pages, Is.EqualTo(1));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            // Only the deletion's track_not_found is terminal. The upsert must retry.
+            Assert.Throws<InvalidDataException>(() => Dispatch());
+            Assert.That(pages, Is.EqualTo(2));
+            Assert.That(Dispatch());
+            Assert.That(reports.Count, Is.EqualTo(5));
+            Assert.That(reports.Take(3).Distinct().Count(), Is.EqualTo(1));
+            Assert.That(reports[3], Is.EqualTo(reports[4]));
+            Assert.That((string)Newtonsoft.Json.Linq.JObject.Parse(reports[3])["status"], Is.EqualTo("applied"));
+            using var final = Open();
+            Assert.That(new RekordboxWorkflowRepository(final).GetAssignedTagNames("21372204", WorkflowTaxonomy.LoadDefault().Categories.Genres), Does.Contain("House"));
+        }
+
+        [Test]
         public void DispatchDefersThenAppliesOnlyNewVerifiedRevisions()
         {
             var audio = Path.Combine(dir, "audio");

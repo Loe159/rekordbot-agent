@@ -27,6 +27,9 @@ namespace CueGen
 
     internal sealed class SyncResult
     {
+        // Also identifies deletion reports already persisted by earlier agents.
+        public const string DeletionReason = "Deletion not managed";
+
         [JsonProperty("operation_id", Required = Required.Always)] public string OperationId { get; set; }
         [JsonProperty("track_id", Required = Required.Always)] public string Id { get; set; }
         [JsonProperty("revision", Required = Required.Always)] public string Revision { get; set; }

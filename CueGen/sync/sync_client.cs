@@ -37,6 +37,9 @@ namespace CueGen
                 var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 var json = JsonConvert.DeserializeObject<JObject>(body, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
                 if (allowExpiry && response.StatusCode == HttpStatusCode.Gone && (string)json?.SelectToken("error.code") == "cursor_expired") return null;
+                if (response.StatusCode == HttpStatusCode.NotFound && result?.Status == "skipped"
+                    && result.Reason == SyncResult.DeletionReason && (string)json?.SelectToken("error.code") == "track_not_found")
+                    return null;
                 if (json == null || !(response.StatusCode == HttpStatusCode.OK || result != null && response.StatusCode == HttpStatusCode.Created))
                     throw new InvalidDataException();
                 return json;
@@ -94,6 +97,7 @@ namespace CueGen
         public void Report(SyncResult result)
         {
             var ack = Send("results", result);
+            if (ack == null) return; // Deleted track: the server cannot store this result.
             if (Text(ack, "operation_id") != result.OperationId || Text(ack, "track_id") != result.Id
                 || Text(ack, "revision") != result.Revision || Text(ack, "status") != result.Status) throw new InvalidDataException();
         }
