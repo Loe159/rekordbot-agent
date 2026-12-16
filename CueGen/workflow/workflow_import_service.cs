@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("CueGen.Test")]
+
 namespace CueGen.Workflow
 {
     public sealed class WorkflowImportService
@@ -24,6 +26,18 @@ namespace CueGen.Workflow
             this.taxonomy = taxonomy ?? WorkflowTaxonomy.LoadDefault();
             validator = new WorkflowImportValidator(this.taxonomy);
             resolver = new WorkflowTrackResolver(config.PathMap);
+        }
+
+        internal string ApplySync(SyncWriteGuard guard, Func<SQLiteConnection, Action> prepare)
+        {
+            if (!guard.CanAccess()) return "deferred";
+            using var database = new SQLiteConnection(new Generator(config).ConnectionString);
+            var apply = prepare(database);
+            if (apply == null) return "skipped";
+            if (config.DryRun) return "would-apply";
+            if (!guard.BeforeWrite()) return "deferred";
+            database.RunInTransaction(apply);
+            return "applied";
         }
 
         public WorkflowImportResult ImportFile(string importPath)
