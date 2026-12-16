@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 201 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 233 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -94,6 +94,7 @@ For any real database operation, first use `--dryrun`, pass an explicit copied d
 - Beatport username/password may be read from environment variables by `Program.cs`.
 - A repository-root `.env` is loaded if present. Do not commit it.
 - Soundcharts identifiers can be supplied as CLI values.
+- `--sync` reads `REKORDBOT_SERVER_URL` (or `--server-url`), `REKORDBOT_AGENT_TOKEN` (or `--agent-token-file`; no option takes the token itself), and `REKORDBOT_SYNC_STATE` (or `--sync-state`, default `<LocalApplicationData>/rekordbot-agent/sync-state.json`). Only `--sync --dryrun` runs for now; it lists pending changes and writes nothing.
 - The default database path is `%AppData%\Pioneer\rekordbox\master.db` on Windows or `$HOME/Library/Pioneer/rekordbox/master.db` on macOS.
 
 ## Rekordbox 7 / Linux
