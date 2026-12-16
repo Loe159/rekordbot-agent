@@ -32,6 +32,63 @@ namespace CueGen.Test
         [TearDown]
         public void Cleanup() => Directory.Delete(dir, true);
 
+        private void Run(Func<SyncChange, string> apply, Action<SyncResult> report, params SyncChange[] changes)
+        {
+            using var journal = new SyncJournal(path, "server", false);
+            new SyncApplyService(journal).Run(cursor => new SyncPass("next", changes), apply, report);
+        }
+
+        [Test]
+        public void RestartSupersedesFailedWorkAndDeduplicates()
+        {
+            var a = new SyncChange("x", "z");
+            var b = new SyncChange("x", "a");
+            var ids = new HashSet<string>();
+            void Report(SyncResult r) => Assert.That(ids.Add(r.OperationId));
+            Run(c => "deferred", r => Assert.Fail(), a, a);
+            Run(c => "failed", Report);
+            Run(c => "failed", Report);
+            Run(c => { Assert.That(c.Revision, Is.EqualTo("a")); return "applied"; }, Report, b, b);
+            Run(c => throw new Exception(), Report, a, b);
+            Run(c => throw new Exception(), Report, new SyncChange("x", "c", true));
+            Assert.That(ids.Count, Is.EqualTo(4));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void InterruptedAttemptRediffsAndLostAckOnlyResends(bool committed)
+        {
+            Assert.Throws<Exception>(() => Run(c => throw new Exception(), null, new SyncChange("x", "1")));
+            string id = null;
+            Assert.Throws<IOException>(() => Run(c => committed ? "skipped" : "applied", r =>
+            {
+                id = r.OperationId;
+                throw new IOException();
+            }));
+            Assert.That(id, Is.Not.Null);
+            Run(c => throw new Exception(), r => Assert.That(r.OperationId, Is.EqualTo(id)));
+            using var journal = new SyncJournal(path, "server", false);
+            Assert.That(journal.State.Cursor, Is.EqualTo("next"));
+            Assert.That(journal.State.Result, Is.Null);
+        }
+
+        [Test]
+        public void JournalFailsClosedOnContentionCorruptionOrSaveFailure()
+        {
+            string file;
+            using (var journal = new SyncJournal(path, "server", false))
+            {
+                file = journal.FileName;
+                Assert.Throws<IOException>(() => Run(null, null));
+                Directory.CreateDirectory(file);
+                journal.State.Cursor = "next";
+                Assert.Catch<IOException>(() => journal.Save());
+            }
+            Directory.Delete(file);
+            File.WriteAllText(file, "{}");
+            Assert.Throws<InvalidDataException>(() => Run(null, null));
+        }
+
         [Test]
         public void UnsafeDatabaseNeverOpened()
         {
