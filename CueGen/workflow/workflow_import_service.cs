@@ -9,7 +9,7 @@ using System.Linq;
 
 namespace CueGen.Workflow
 {
-    public sealed class WorkflowImportService
+    public sealed partial class WorkflowImportService
     {
         public const string ReviewStatus = "\u00c0 v\u00e9rifier";
         private const string StatusChangeField = "status";

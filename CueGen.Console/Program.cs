@@ -28,8 +28,41 @@ namespace CueGen.Console
         string ImportPath;
         string TaxonomyPath;
 
+        static int RunSync(string[] args)
+        {
+            try
+            {
+                var config = new Config();
+                var maps = new List<string>();
+                var retention = 5;
+                var apply = false;
+                var options = new OptionSet
+                {
+                    { "sync-apply", v => apply = v != null },
+                    { "sync-retain=", (int v) => retention = v },
+                    { "db|database=", v => config.DatabasePath = v },
+                    { "dryrun", v => config.DryRun = v != null },
+                    { "write-genre", v => config.WriteGenreColumn = v != null },
+                    { "path-map=", v => maps.Add(v) }
+                };
+                if (options.Parse(args).Count != 0 || !apply || retention < 1 || string.IsNullOrWhiteSpace(config.DatabasePath))
+                    throw new ArgumentException();
+                config.PathMap = WorkflowPathMap.Parse(Environment.GetEnvironmentVariable("REKORDBOT_PATH_MAP"), "REKORDBOT_PATH_MAP")
+                    .Override(WorkflowPathMap.Parse(string.Join(";", maps), "--path-map"));
+                var server = new Uri(Environment.GetEnvironmentVariable("REKORDBOT_SERVER_URL"));
+                return SyncApply.Run(config, server, Environment.GetEnvironmentVariable("REKORDBOT_TOKEN"), retention,
+                    System.Console.WriteLine) ? 0 : 1;
+            }
+            catch (Exception)
+            {
+                System.Console.Error.WriteLine("Sync stopped. Check --db, sync options, REKORDBOT_SERVER_URL, REKORDBOT_TOKEN, journal and server availability.");
+                return 1;
+            }
+        }
+
         static int Main(string[] args)
         {
+            if (args.Contains("--sync-apply")) return RunSync(args);
             LoadDotEnv();
             try
             {
@@ -240,6 +273,8 @@ namespace CueGen.Console
         static void ShowHelp(OptionSet p)
         {
             System.Console.WriteLine("Usage: CueGen.Console [OPTION]...");
+            System.Console.WriteLine("Sync: --sync-apply --db FILE [--dryrun] [--sync-retain N] [--path-map MAP] [--write-genre]");
+            System.Console.WriteLine("Requires REKORDBOT_SERVER_URL and REKORDBOT_TOKEN.");
             System.Console.WriteLine("Create Rekordbox cue points from MIK cue points.");
             System.Console.WriteLine("Version " + Version);
             System.Console.WriteLine("Append - to option to disable it, e.g. --progress- or -b-.");

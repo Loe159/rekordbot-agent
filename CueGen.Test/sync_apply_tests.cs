@@ -90,6 +90,90 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void DispatchDefersThenAppliesOnlyNewVerifiedRevisions()
+        {
+            var audio = Path.Combine(dir, "audio");
+            File.WriteAllText(audio, "abc");
+            const string id = "21372204";
+            using (var db = Open())
+            {
+                db.CreateTable<Genre>();
+                db.CreateTable<Artist>();
+                db.CreateTable<Playlist>();
+                db.Insert(new Playlist { ID = "mine", Name = "Keep" });
+                db.Insert(new Cue { ID = "manual", ContentID = id, Kind = 2, InMsec = 2500 });
+                db.Insert(new MyTag { ID = "private", Name = "Keep" });
+                db.Insert(new SongMyTag { ID = "mine", MyTagID = "private", ContentID = id });
+                db.Execute("ALTER TABLE djmdContent ADD COLUMN CustomValue TEXT DEFAULT 'Keep'");
+                Assert.That(db.ExecuteScalar<int>("SELECT COUNT(*) FROM pragma_foreign_key_check"), Is.Zero);
+                db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC='USABC1234567', GenreID=NULL WHERE ID=?", audio, id);
+            }
+            var revision = "one";
+            var hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            var reports = new List<string>();
+            var server = new FakeServer();
+            server.Respond = request =>
+            {
+                if (request.Content != null)
+                {
+                    var body = request.Content.ReadAsStringAsync().Result;
+                    reports.Add((string)Newtonsoft.Json.Linq.JObject.Parse(body)["status"]);
+                    return (201, body);
+                }
+                if (request.RequestUri.AbsolutePath.EndsWith("changes"))
+                    return (200, "{next_cursor:'end',has_more:false,changes:[" + (revision == null ? "" : "{track_id:'x',change:'upsert',revision:'" + revision + "'}") + "]}");
+                return (200, "{revision:'" + (revision ?? "one") + "',track:{schema_version:2,id:'x',isrc:'USABC1234567',audio:{sha256:'" + hash + "'},genres:['House'],hot_cues:[{slot:'A',position_ms:1000}],phrases:[{start_ms:1000}]}}");
+            };
+            using var http = new System.Net.Http.HttpClient(server);
+            bool Dispatch() => SyncApply.Run(config, new Uri("https://sync.invalid"), "synthetic", 5, http, () => running, null);
+            var before = File.ReadAllBytes(path);
+            config.DryRun = true;
+            Assert.That(Dispatch());
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(dir).Length, Is.EqualTo(2));
+            config.DryRun = false;
+            running = true;
+            Assert.That(Dispatch());
+            Assert.That(reports, Is.Empty);
+            running = false;
+            revision = null;
+            Assert.That(Dispatch());
+            using (var db = Open())
+            {
+                Assert.That(db.Table<Genre>().Count(), Is.Zero);
+                Assert.That(db.Table<Cue>().Any(c => c.ContentID == id && c.Kind == 1), Is.True);
+                Assert.That(new RekordboxWorkflowRepository(db).GetAssignedTagNames(id, WorkflowTaxonomy.LoadDefault().Categories.Genres), Does.Contain("House"));
+            }
+            revision = "one";
+            config.WriteGenreColumn = true;
+            Assert.That(Dispatch());
+            revision = "two";
+            Assert.That(Dispatch());
+            revision = "three";
+            Assert.That(Dispatch());
+            revision = "four";
+            hash = new string('0', 64);
+            Assert.That(Dispatch(), Is.False);
+            Assert.That(reports, Is.EqualTo(new[] { "applied", "applied", "skipped", "failed" }));
+            Assert.That(Directory.GetFiles(dir, "*.sync-backup.*").Length, Is.EqualTo(2));
+            using var final = Open();
+            Assert.That(final.Table<Genre>().Single().Name, Is.EqualTo("House"));
+            Assert.That(final.Get<Playlist>("mine").Name, Is.EqualTo("Keep"));
+            Assert.That(final.Get<Cue>("manual").InMsec, Is.EqualTo(2500));
+            Assert.That(final.Get<SongMyTag>("mine").MyTagID, Is.EqualTo("private"));
+            Assert.That(final.ExecuteScalar<string>("SELECT CustomValue FROM djmdContent WHERE ID=?", id), Is.EqualTo("Keep"));
+            Assert.That(final.ExecuteScalar<int>("SELECT COUNT(*) FROM pragma_foreign_key_check"), Is.Zero);
+        }
+
+        [TestCase("{schema_version:2,genres:'House'}")]
+        [TestCase("{schema_version:2,hot_cues:{}}")]
+        public void MalformedCategoriesAreNotNoOps(string json)
+        {
+            using var db = Open();
+            Assert.Throws<InvalidDataException>(() => importer.PrepareSync(db, Newtonsoft.Json.Linq.JObject.Parse(json)));
+        }
+
+        [Test]
         public void UnsafeDatabaseNeverOpened()
         {
             File.WriteAllText(path, "invalid");
