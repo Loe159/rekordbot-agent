@@ -2,6 +2,12 @@
 
 rekordbot-agent (formerly RekordBot, a CueGen fork) is a .NET CLI that reads audio/Rekordbox analysis and writes cues and metadata directly to a Rekordbox 6 database.
 
+## Homelab roadmap (new development)
+
+For the homelab redesign, start with `Docs/roadmap/README.md` and `Docs/roadmap/phases.json`. Read `Docs/roadmap/agent-loop.md` and the portable skill `.agents/skills/rekordbot-phase/SKILL.md`. Execute one approved phase at a time; P0 is the next phase. The new roadmap supersedes the historical workflow goals about progressive validation, library format and automated downloading, but does not supersede existing database safety rules or the supported 2.0 adapter contract. Do not modify other repositories without separate authorization or transfer private code to this public repository without approval.
+
+Before reporting a phase complete, run the roadmap checker, its unit tests, and applicable component tests. Evidence and human review are required; no live database tests.
+
 ## Before coding
 
 1. Read `Docs/agent/00_overview.md` and `Docs/agent/01_modules.md`.

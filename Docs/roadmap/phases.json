@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "phases": [
+    {
+      "id": "P0",
+      "title": "Inventaire",
+      "depends_on": [],
+      "status": "ready",
+      "evidence": []
+    },
+    {
+      "id": "P1",
+      "title": "Consolidation",
+      "depends_on": [
+        "P0"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P2",
+      "title": "Faisabilité analyse native",
+      "depends_on": [
+        "P0"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P3",
+      "title": "Bibliothèque YAML/Git",
+      "depends_on": [
+        "P1"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P4",
+      "title": "Ingestion API",
+      "depends_on": [
+        "P3"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P5",
+      "title": "Analyse et Mastra",
+      "depends_on": [
+        "P4"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P6",
+      "title": "Interface de validation",
+      "depends_on": [
+        "P4",
+        "P5"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P7",
+      "title": "Agent Windows",
+      "depends_on": [
+        "P2",
+        "P3",
+        "P6"
+      ],
+      "status": "pending",
+      "evidence": []
+    },
+    {
+      "id": "P8",
+      "title": "Homelab et Jean Calcul",
+      "depends_on": [
+        "P7"
+      ],
+      "status": "pending",
+      "evidence": []
+    }
+  ]
+}
