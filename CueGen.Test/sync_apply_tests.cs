@@ -1,0 +1,222 @@
+using CueGen.Sync;
+using CueGen.Workflow;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using SQLite;
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+
+namespace CueGen.Test
+{
+    public class SyncApplyTests
+    {
+        private const string Id = "21372204";
+        private const string AbcSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        private static readonly string Revision = new string('a', 40);
+        private string dir, path, audio;
+        private Config config;
+        private WorkflowImportService importer;
+        private bool running;
+        private SyncWriteGuard guard;
+
+        private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
+        private string[] Backups() => Directory.GetFiles(dir, "*.sync-backup.*");
+
+        [SetUp]
+        public void Setup()
+        {
+            dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            path = Path.Combine(dir, "master.db");
+            File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), path);
+            audio = Path.Combine(dir, "audio.mp3");
+            File.WriteAllText(audio, "abc");
+            config = new Config { DatabasePath = path, UseSqlCipher = false };
+            using (var db = Open())
+            {
+                db.CreateTable<Genre>();
+                db.CreateTable<Artist>();
+                db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC='USABC1234567', GenreID=NULL WHERE ID=?", audio, Id);
+            }
+            importer = new WorkflowImportService(config);
+            running = false;
+            guard = NewGuard();
+        }
+
+        [TearDown]
+        public void Cleanup() => Directory.Delete(dir, true);
+
+        private SyncWriteGuard NewGuard() => new(path, isRunning: () => running, dryRun: config.DryRun);
+
+        private static string Document(string genres = "['House']", string cues = "[{slot:'A',position_ms:1000}]",
+            string sha = AbcSha256, string isrc = "USABC1234567") =>
+            "{schema_version:2,id:'x',isrc:'" + isrc + "',audio:{sha256:'" + sha + "'},genres:" + genres
+            + ",hot_cues:" + cues + ",phrases:[{id:'p1',type:'intro',start_ms:1000,end_ms:9000}]}";
+
+        private SyncTrackOutcome Apply(string document = null, string kind = SyncChangeKind.Upsert, Func<SyncTrack> fetch = null)
+        {
+            var change = new SyncChange { TrackId = "x", Change = kind, Revision = Revision };
+            fetch ??= () => new SyncTrack { Revision = Revision, Track = JObject.Parse(document ?? Document()) };
+            return new SyncTrackApplier(importer, guard).Apply(change, fetch);
+        }
+
+        private static void AssertOutcome(SyncTrackOutcome outcome, SyncResultStatus status, string reason = null, bool changed = false)
+        {
+            Assert.That(outcome.Deferred, Is.False);
+            Assert.That(outcome.Status, Is.EqualTo(status));
+            Assert.That(outcome.Reason, Is.EqualTo(reason));
+            Assert.That(outcome.Changed, Is.EqualTo(changed));
+        }
+
+        [Test]
+        public void AppliesVerifiedFieldsOnceAndReplayIsUnchangedWithoutBackup()
+        {
+            var before = File.ReadAllBytes(path);
+            AssertOutcome(Apply(), SyncResultStatus.Applied, changed: true);
+            Assert.That(File.ReadAllBytes(Backups().Single()), Is.EqualTo(before));
+
+            using (var db = Open())
+            {
+                Assert.That(new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, WorkflowTaxonomy.LoadDefault().Categories.Genres), Does.Contain("House"));
+                Assert.That(db.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 1 && c.InMsec == 1000), Is.True);
+                Assert.That(db.ExecuteScalar<string>("SELECT GenreID FROM djmdContent WHERE ID=?", Id), Is.Null, "--write-genre is off");
+                Assert.That(db.Table<Genre>().Count(), Is.Zero);
+            }
+
+            var applied = File.ReadAllBytes(path);
+            guard = NewGuard();
+            AssertOutcome(Apply(), SyncResultStatus.Applied);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(applied));
+            Assert.That(guard.BackupPath, Is.Null);
+            Assert.That(Backups().Length, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PreservesUserDataAndWritesGenreColumnOnlyWhenOptedIn()
+        {
+            using (var db = Open())
+            {
+                db.CreateTable<Playlist>();
+                db.Insert(new Playlist { ID = "mine", Name = "Keep" });
+                db.Insert(new Cue { ID = "manual", ContentID = Id, Kind = 2, InMsec = 2500 });
+                db.Insert(new MyTag { ID = "private", Name = "Keep" });
+                db.Insert(new SongMyTag { ID = "mine", MyTagID = "private", ContentID = Id });
+                db.Execute("ALTER TABLE djmdContent ADD COLUMN CustomValue TEXT DEFAULT 'Keep'");
+            }
+            config.WriteGenreColumn = true;
+            AssertOutcome(Apply(), SyncResultStatus.Applied, changed: true);
+
+            using var final = Open();
+            Assert.That(final.Table<Genre>().Single().Name, Is.EqualTo("House"));
+            Assert.That(final.ExecuteScalar<string>("SELECT GenreID FROM djmdContent WHERE ID=?", Id), Is.EqualTo(final.Table<Genre>().Single().ID));
+            Assert.That(final.Get<Playlist>("mine").Name, Is.EqualTo("Keep"));
+            Assert.That(final.Get<Cue>("manual").InMsec, Is.EqualTo(2500));
+            Assert.That(final.Get<SongMyTag>("mine").MyTagID, Is.EqualTo("private"));
+            Assert.That(final.ExecuteScalar<string>("SELECT CustomValue FROM djmdContent WHERE ID=?", Id), Is.EqualTo("Keep"));
+            Assert.That(final.ExecuteScalar<int>("SELECT COUNT(*) FROM pragma_foreign_key_check"), Is.Zero);
+        }
+
+        [TestCase("deleted", null, SyncReasons.DeletionNotManaged)]
+        [TestCase("upsert", "genres:['Not a genre'],cues:[]", SyncReasons.NoManagedFields)]
+        [TestCase("upsert", "isrc:'GBXYZ7654321'", SyncReasons.NoUniqueLocalTrack)]
+        [TestCase("upsert", "sha", SyncReasons.LocalAudioMismatch)]
+        [TestCase("upsert", "missing", SyncReasons.LocalAudioUnavailable)]
+        public void UnrepresentableTracksAreSkippedWithoutTouchingTheDatabase(string kind, string variant, string reason)
+        {
+            var document = variant switch
+            {
+                "genres:['Not a genre'],cues:[]" => Document(genres: "['Not a genre']", cues: "[]"),
+                "isrc:'GBXYZ7654321'" => Document(isrc: "GBXYZ7654321"),
+                "sha" => Document(sha: new string('0', 64)),
+                _ => Document()
+            };
+            if (variant == "missing")
+                File.Delete(audio);
+            var before = File.ReadAllBytes(path);
+            AssertOutcome(Apply(document, kind), SyncResultStatus.Skipped, reason);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Backups(), Is.Empty);
+        }
+
+        [TestCase("{schema_version:1,genres:['House']}")]
+        [TestCase("{schema_version:2,genres:'House'}")]
+        [TestCase("{schema_version:2,hot_cues:{}}")]
+        [TestCase("{schema_version:2,hot_cues:[{slot:'A',position_ms:'1000'}]}")]
+        public void MalformedDocumentsFailInsteadOfBeingNoOps(string document)
+        {
+            var before = File.ReadAllBytes(path);
+            AssertOutcome(Apply(document), SyncResultStatus.Failed, SyncReasons.InvalidTrack);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void InvalidServerTrackOrRevisionMismatchFails()
+        {
+            AssertOutcome(Apply(fetch: () => throw new SyncApiException((HttpStatusCode)422, "invalid_track", "bad", "req", null)),
+                SyncResultStatus.Failed, SyncReasons.InvalidTrack);
+            AssertOutcome(Apply(fetch: () => new SyncTrack { Revision = new string('b', 40), Track = JObject.Parse(Document()) }),
+                SyncResultStatus.Failed, SyncReasons.InvalidTrack);
+            Assert.Throws<SyncApiException>(() => Apply(fetch: () => throw new SyncApiException(HttpStatusCode.ServiceUnavailable, "unavailable", "down", "req", null)));
+            Assert.That(Backups(), Is.Empty);
+        }
+
+        [Test]
+        public void DeferredWhileRekordboxRunsOrSidecarsExistWithoutFetching()
+        {
+            var fetched = false;
+            SyncTrack Fetch() { fetched = true; return null; }
+            running = true;
+            Assert.That(Apply(fetch: Fetch).Deferred, Is.True);
+            running = false;
+            File.WriteAllText(path + "-wal", "busy");
+            Assert.That(Apply(fetch: Fetch).Deferred, Is.True);
+            Assert.That(fetched, Is.False);
+            Assert.That(Backups(), Is.Empty);
+        }
+
+        [Test]
+        public void DryRunReportsChangeWithoutWritingAnything()
+        {
+            config.DryRun = true;
+            guard = NewGuard();
+            var before = File.ReadAllBytes(path);
+            var files = Directory.GetFiles(dir).OrderBy(f => f).ToArray();
+            AssertOutcome(Apply(), SyncResultStatus.Applied, changed: true);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(dir).OrderBy(f => f), Is.EqualTo(files));
+        }
+
+        [Test]
+        public void UnsafeDatabaseIsNeverOpened()
+        {
+            File.WriteAllText(path, "invalid");
+            running = true;
+            Assert.That(importer.ApplySync(guard, db => throw new Exception()), Is.EqualTo(SyncWrite.Deferred));
+            running = false;
+            File.WriteAllText(path + "-wal", "busy");
+            Assert.That(importer.ApplySync(guard, db => throw new Exception()), Is.EqualTo(SyncWrite.Deferred));
+        }
+
+        [Test]
+        public void OneOriginalBackupAcrossTracksAndPerTrackRollback()
+        {
+            var before = File.ReadAllBytes(path);
+            Assert.That(importer.ApplySync(guard, db => null), Is.EqualTo(SyncWrite.Unchanged));
+            Assert.That(guard.BackupPath, Is.Null);
+            SyncWrite Write(int index, bool fail = false) => importer.ApplySync(guard, db => () =>
+            {
+                db.Execute("UPDATE djmdContent SET Title='sync' WHERE ID=(SELECT ID FROM djmdContent ORDER BY ID LIMIT 1 OFFSET ?)", index);
+                if (fail) throw new InvalidDataException();
+            });
+            Assert.That(Write(0), Is.EqualTo(SyncWrite.Applied));
+            running = true;
+            Assert.That(Write(1), Is.EqualTo(SyncWrite.Deferred));
+            running = false;
+            Assert.Throws<InvalidDataException>(() => Write(1, true));
+            using (var db = Open()) Assert.That(db.ExecuteScalar<int>("SELECT count(*) FROM djmdContent WHERE Title='sync'"), Is.EqualTo(1));
+            Assert.That(Write(1), Is.EqualTo(SyncWrite.Applied));
+            Assert.That(File.ReadAllBytes(Backups().Single()), Is.EqualTo(before));
+        }
+    }
+}
