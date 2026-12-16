@@ -116,6 +116,26 @@ namespace CueGen.Test
             return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal, effective).Run();
         }
 
+        [Test]
+        public void UnreadableDatabaseAbortsWithoutReportingTracksAsFailed()
+        {
+            changes = _ => Page("c1", Change("x", RA));
+            config.UseSqlCipher = true; // plaintext fixture opened with the Rekordbox key: "file is not a database"
+            var bytes = File.ReadAllBytes(path);
+
+            Assert.That(() => Run(), Throws.TypeOf<SQLiteException>());
+            Assert.That(reports, Is.Empty, "a database problem is not the track's fault");
+            Assert.That(Backups(), Is.Empty);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+
+            config.UseSqlCipher = false;
+            changes = _ => Page("c2");
+            var summary = Run();
+            Assert.That(summary.Pending, Is.Zero);
+            Assert.That(reports.Single(), Does.Contain(SyncClient.OperationId("x", RA, SyncResultStatus.Applied, null)));
+            Assert.That(TrackHasHouse(), Is.True);
+        }
+
         private bool TrackHasHouse()
         {
             using var db = Open();
@@ -321,6 +341,39 @@ namespace CueGen.Test
             Assert.That(Backups(), Is.Empty);
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
             Assert.That(Directory.GetFiles(dir).Select(Path.GetFileName), Is.EquivalentTo(new[] { "master.db", "audio.mp3" }));
+        }
+
+        [Test]
+        public void CliEntryPointPlansThenAppliesWithOneBackupAndRetention()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            changes = _ => Page("c1", Change("x", RA));
+            config.DryRun = true;
+            var planned = SyncApply.Run(config, options, 1, null, new HttpClient(http), () => false);
+            Assert.That(planned.Summary.Processed.Single().Outcome.Changed, Is.True);
+            Assert.That(planned.BackupPath, Is.Null);
+            Assert.That(Directory.Exists(StateDir), Is.False);
+            Assert.That(reports, Is.Empty);
+
+            var deferred = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => true);
+            Assert.That(deferred.Summary.Deferred, Is.True);
+            Assert.That(deferred.Summary.Pending, Is.EqualTo(1));
+            Assert.That(reports, Is.Empty);
+            Assert.That(Backups(), Is.Empty);
+
+            changes = _ => Page("c2");
+            var applied = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => false);
+            Assert.That(applied.Summary.Pending, Is.Zero);
+            Assert.That(applied.Summary.Unacknowledged, Is.Zero);
+            Assert.That(applied.BackupPath, Is.Not.Null.And.Matches<string>(File.Exists));
+            Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
+            Assert.That(TrackHasHouse(), Is.True);
+
+            tracks = (_, revision) => Track(revision, "['Techno']");
+            changes = _ => Page("c3", Change("x", RB));
+            var second = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => false);
+            Assert.That(second.BackupPath, Is.Not.EqualTo(applied.BackupPath));
+            Assert.That(Backups(), Is.EqualTo(new[] { second.BackupPath }), "retention 1 keeps only the newest backup");
         }
     }
 }

@@ -33,6 +33,7 @@ namespace CueGen.Console
         string ServerUrl;
         string AgentTokenFile;
         string SyncStatePath;
+        int SyncRetain = 5;
 
         static int Main(string[] args)
         {
@@ -83,7 +84,8 @@ namespace CueGen.Console
                         { "airtable-sync", "Import Airtable tracks waiting for Rekordbox preparation", v => program.AirtableSync = v != null },
                         { "workflow-hotcues|generate-workflow-hotcues", "Generate deterministic workflow Hot Cues and Memory Cues for tracks selected by --glob", v => program.Config.GenerateWorkflowHotCues = v != null },
                         { "preserve-workflow-placements", "Update workflow B/F/H while preserving other existing managed Hot Cues and all Memory Cues", v => program.Config.PreserveWorkflowPlacements = v != null },
-                        { "sync", "Pull changes from the Rekordbot server; only --dryrun is supported for now (lists pending changes, touches nothing)", v => program.Sync = v != null },
+                        { "sync", "Pull validated tracks from the Rekordbot server and apply verified genres and Hot Cues to matching tracks in --db (backs up the database first, defers while Rekordbox runs; exit code 3 = work left for the next run). With --dryrun, only lists changes and planned outcomes", v => program.Sync = v != null },
+                        { "sync-retain=", "Number of automatic pre-sync database backups to keep for --sync (default is 5)", (int v) => program.SyncRetain = v },
                         { "server-url=", "Rekordbot server base URL for --sync (overrides REKORDBOT_SERVER_URL)", v => program.ServerUrl = v },
                         { "agent-token-file=", "File containing the agent token for --sync (overrides REKORDBOT_AGENT_TOKEN)", v => program.AgentTokenFile = v },
                         { "sync-state=", "Sync cursor state file for --sync (overrides REKORDBOT_SYNC_STATE)", v => program.SyncStatePath = v },
@@ -224,9 +226,15 @@ namespace CueGen.Console
                 return 1;
             }
 
-            if (!Config.DryRun)
+            if (SyncRetain < 1)
             {
-                Log.Error("--sync can only run with --dryrun for now: applying synced tracks to Rekordbox is not implemented yet");
+                Log.Error("--sync-retain must be at least 1");
+                return 1;
+            }
+
+            if (!Config.DryRun && string.IsNullOrWhiteSpace(Config.DatabasePath))
+            {
+                Log.Error("--sync needs an explicit --db (work on a closed Rekordbox, ideally a copy); use --sync --dryrun to only list changes");
                 return 1;
             }
 
@@ -239,18 +247,29 @@ namespace CueGen.Console
                 options.Validate();
                 Log.Info("Sync options: {0}", options);
 
-                var client = new SyncClient(options);
-                var store = new SyncStateStore(options.StatePath, options.ServerUrl);
-                var result = new SyncChangeFeed(client, store).Run(new SyncChangeCollector(), persistCursor: false);
-                var output = new
+                if (Config.DryRun && string.IsNullOrWhiteSpace(Config.DatabasePath))
                 {
-                    dry_run = true,
-                    restarted = result.Restarted,
-                    until = result.Until,
-                    changes = result.Changes.Select(c => new { track_id = c.TrackId, change = c.Change, revision = c.Revision })
-                };
-                System.Console.Out.WriteLine(JsonConvert.SerializeObject(output, Formatting.Indented));
-                return 0;
+                    var client = new SyncClient(options);
+                    var store = new SyncStateStore(options.StatePath, options.ServerUrl);
+                    var result = new SyncChangeFeed(client, store).Run(new SyncChangeCollector(), persistCursor: false);
+                    var output = new
+                    {
+                        dry_run = true,
+                        restarted = result.Restarted,
+                        until = result.Until,
+                        changes = result.Changes.Select(c => new { track_id = c.TrackId, change = c.Change, revision = c.Revision })
+                    };
+                    System.Console.Out.WriteLine(JsonConvert.SerializeObject(output, Formatting.Indented));
+                    return 0;
+                }
+
+                var taxonomy = string.IsNullOrWhiteSpace(TaxonomyPath) ? null : WorkflowTaxonomy.Load(TaxonomyPath);
+                var report = SyncApply.Run(Config, options, SyncRetain, taxonomy);
+                var summary = report.Summary;
+                System.Console.Out.WriteLine(JsonConvert.SerializeObject(SyncOutput(report), Formatting.Indented));
+                if (Config.DryRun)
+                    return 0;
+                return summary.Deferred || summary.Pending > 0 || summary.Unacknowledged > 0 ? 3 : 0;
             }
             catch (SyncApiException ex)
             {
@@ -258,13 +277,72 @@ namespace CueGen.Console
                     (int)ex.StatusCode, ex.Code, ex.Message, ex.RequestId ?? "none");
                 return 1;
             }
+            catch (SQLite.SQLiteException ex)
+            {
+                Log.Error("Sync stopped: cannot use the Rekordbox database ({0}); nothing was reported, pending tracks stay queued", ex.Result);
+                return 1;
+            }
             catch (Exception ex) when (ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException
-                || ex is IOException || ex is TaskCanceledException)
+                || ex is IOException || ex is TaskCanceledException || ex is ArgumentException || ex is UnauthorizedAccessException)
             {
                 Log.Error("Sync failed: {0}", ex.Message);
                 return 1;
             }
         }
+
+        object SyncOutput(SyncApplyReport report)
+        {
+            var summary = report.Summary;
+            var changes = summary.Changes.Select(c => new { track_id = c.TrackId, change = c.Change, revision = c.Revision });
+            if (Config.DryRun)
+                return new
+                {
+                    dry_run = true,
+                    restarted = summary.Restarted,
+                    until = summary.Until,
+                    changes,
+                    planned = summary.Processed.Select(p => new
+                    {
+                        track_id = p.TrackId,
+                        change = p.Change,
+                        revision = p.Revision,
+                        outcome = p.Outcome.Deferred ? "would-defer" : "would-" + StatusVerb(p.Outcome.Status),
+                        changed = p.Outcome.Changed,
+                        reason = p.Outcome.Reason
+                    })
+                };
+
+            var done = summary.Processed.Where(p => !p.Outcome.Deferred).ToList();
+            return new
+            {
+                dry_run = false,
+                restarted = summary.Restarted,
+                until = summary.Until,
+                changes,
+                applied = done.Count(p => p.Outcome.Status == SyncResultStatus.Applied),
+                skipped = done.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
+                failed = done.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
+                deferred = summary.Deferred,
+                pending = summary.Pending,
+                unacknowledged = summary.Unacknowledged,
+                backup = report.BackupPath,
+                results = done.Select(p => new
+                {
+                    track_id = p.TrackId,
+                    revision = p.Revision,
+                    status = p.Outcome.Status.ToString().ToLowerInvariant(),
+                    changed = p.Outcome.Changed,
+                    reason = p.Outcome.Reason
+                })
+            };
+        }
+
+        static string StatusVerb(SyncResultStatus status) => status switch
+        {
+            SyncResultStatus.Applied => "apply",
+            SyncResultStatus.Skipped => "skip",
+            _ => "fail"
+        };
 
         static void LoadDotEnv()
         {

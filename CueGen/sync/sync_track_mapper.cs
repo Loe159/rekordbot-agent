@@ -99,10 +99,12 @@ namespace CueGen.Sync
             {
                 return SyncTrackOutcome.Defer();
             }
-            catch (SQLiteException)
+            catch (SQLiteException e) when (e.Result == SQLite3.Result.Constraint)
             {
                 return SyncTrackOutcome.Of(SyncResultStatus.Failed, SyncReasons.DatabaseWriteFailed);
             }
+            // Any other SQLite error (wrong key, corrupt file, I/O, read-only) is about the database, not
+            // this track: let it abort the run so the revision stays pending instead of being reported failed.
         }
     }
 }
