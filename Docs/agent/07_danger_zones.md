@@ -1,5 +1,11 @@
 # Danger zones
 
+## Sync recovery
+
+Use one canonical database path and one server. Close Rekordbox before writes: process checks are not a lock. A running or uncertain process, busy database or SQLite sidecar defers work. Never delete sidecars to bypass this. Rerun after clean shutdown; pending revisions are retried even on an empty feed. Failed tracks do not undo earlier commits. Newer revisions supersede pending work.
+
+Keep the adjacent `.sync-<server hash>.json` with its database. Stop on corruption or lock contention; check for another agent and recover a known-good matching state rather than editing the cursor. The database and journal commit separately: interrupted attempts recompute the diff; unacknowledged results resend with the same operation ID. A crash after commit may therefore produce a no-difference skip. Before restoring, preserve both current files, verify the backup independently and reconcile journal state with the restored snapshot; a newer journal can suppress needed replay.
+
 ## Credentials and tracked local configuration
 
 Paths: `CueGen/Config.cs`, `CueGen/Generator.cs`, `.env`, `appveyor.yml`, and `CueGen/key.snk`.

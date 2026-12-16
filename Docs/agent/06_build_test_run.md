@@ -2,6 +2,18 @@
 
 All commands use the repository root as working directory unless stated otherwise.
 
+## Incremental apply (explicit network access)
+
+Configure `REKORDBOT_SERVER_URL` (HTTPS origin only; HTTP allowed on loopback) and `REKORDBOT_TOKEN` (Bearer token value, not the header) privately in the environment. From `nix develop` after `dotnet build CueGen.Console`:
+
+```sh
+dotnet CueGen.Console/bin/Debug/net6.0/CueGen.Console.dll --sync-apply --db "$COPY" --dryrun --sync-retain 5
+```
+
+Dry-run reads the feed and eligible tracks without saving state, posting results or creating backups. Remove `--dryrun` only on a compatible isolated copy with Rekordbox closed. Before the first change per run the agent verifies a timestamped adjacent `.sync-backup.` copy and retains five by default (positive `--sync-retain N`). See 07_danger_zones.md for recovery.
+
+Use `--path-map` for local paths. Only unique existing tracks with matching audio hashes qualify. Sync maps supported genres and verified hot cues, not playlists, deletions or arbitrary metadata. `--write-genre` additionally opts into the Genre column at execution time; changing flags does not replay completed revisions. The shared #13 transport subset covers changes, pinned tracks and results only, not status or audio downloads.
+
 ## Prerequisites
 
 - A .NET SDK capable of building `net6.0` and `netstandard2.1` projects.
@@ -10,7 +22,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 201 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 225 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 

@@ -1,5 +1,9 @@
 # Rekordbox 7 spike: write capabilities (database + ANLZ)
 
+### Owner only: sync verification under Wine
+
+Use a disposable isolated prefix, synthetic library and matching test server. Close Rekordbox, archive the fixture and run `--rekordbox-report` on its database copy. Stop on incompatibility. Follow 06_build_test_run.md: dry-run, then test deferral with Rekordbox open; close cleanly and rerun. Verify one original backup, an applied result and no further writes on replay. Reopen to inspect managed cues and tags, manual cues, unrelated playlists and unchanged Genre. Close again and test `--write-genre` on a new revision. Reopen to check persistence, then discard the isolated setup. Automated tests do not establish RB7 Genre or Wine process detection compatibility.
+
 Issue: [#5](https://github.com/Loe159/rekordbot-agent/issues/5). Target: Rekordbox 7.2.20 running under Wine on the owner's Linux machine. This document separates what is **proven by tests in this repository** from what **only the owner can verify** on a real Rekordbox 7 library (see "Owner manual steps").
 
 No test in this repository touches a real Rekordbox database, a Wine prefix, or a music library. Fixtures are the files in `CueGen.Test/`.
