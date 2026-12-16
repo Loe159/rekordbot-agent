@@ -35,8 +35,21 @@ namespace CueGen
                 journal.Save();
             }
 
-            FlushReport();
-            var pass = fetch(state.Cursor);
+            SyncPass pass = null;
+            try
+            {
+                FlushReport();
+            }
+            catch (MissingReportTargetException)
+            {
+                // A 404 alone isn't proof of a history change. Save the retirement and feed together.
+                pass = fetch(state.Cursor);
+                var latest = pass.Changes.LastOrDefault(c => c.Id == state.Result.Id);
+                if (latest == null ? !pass.Reset : latest.Revision == state.Result.Revision)
+                    throw new System.IO.InvalidDataException();
+                state.Result = null;
+            }
+            pass ??= fetch(state.Cursor);
             if (pass.Reset)
             {
                 // A new snapshot omits deleted tracks, so never retry absent revisions.

@@ -10,6 +10,8 @@ using System.Text;
 
 namespace CueGen
 {
+    internal sealed class MissingReportTargetException : IOException { }
+
     internal sealed class SyncClient
     {
         private readonly HttpClient http;
@@ -37,9 +39,13 @@ namespace CueGen
                 var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 var json = JsonConvert.DeserializeObject<JObject>(body, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
                 if (allowExpiry && response.StatusCode == HttpStatusCode.Gone && (string)json?.SelectToken("error.code") == "cursor_expired") return null;
-                if (response.StatusCode == HttpStatusCode.NotFound && result?.Status == "skipped"
-                    && result.Reason == SyncResult.DeletionReason && (string)json?.SelectToken("error.code") == "track_not_found")
-                    return null;
+                if (response.StatusCode == HttpStatusCode.NotFound && result != null)
+                {
+                    var code = (string)json?.SelectToken("error.code");
+                    if (code == "track_not_found" && result.Status == "skipped" && result.Reason == SyncResult.DeletionReason)
+                        return null;
+                    if (code == "revision_not_found" || code == "track_not_found") throw new MissingReportTargetException();
+                }
                 if (json == null || !(response.StatusCode == HttpStatusCode.OK || result != null && response.StatusCode == HttpStatusCode.Created))
                     throw new InvalidDataException();
                 return json;

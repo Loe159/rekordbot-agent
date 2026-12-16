@@ -89,6 +89,63 @@ namespace CueGen.Test
             Assert.Throws<InvalidDataException>(() => Run(null, null));
         }
 
+        [TestCase("deleted", "revision_not_found")]
+        [TestCase("upsert", "track_not_found")]
+        public void MissingReportTargetAfterResetDoesNotBlockSnapshot(string kind, string code)
+        {
+            var audio = Path.Combine(dir, "audio");
+            File.WriteAllText(audio, "abc");
+            using (var db = Open())
+            {
+                db.CreateTable<Genre>();
+                db.CreateTable<Artist>();
+                db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC='USABC1234567', GenreID=NULL WHERE ID='21372204'", audio);
+            }
+            var reports = new List<string>();
+            var queries = new List<string>();
+            // The snapshot supersedes the deletion but omits the failed upsert entirely.
+            var oldId = kind == "deleted" ? "x" : "missing";
+            var server = new FakeServer();
+            server.Respond = request =>
+            {
+                if (request.Content != null)
+                {
+                    var body = request.Content.ReadAsStringAsync().Result;
+                    reports.Add(body);
+                    return reports.Count switch
+                    {
+                        1 => (503, "{error:{code:'" + code + "'}}"),
+                        2 => (404, "{error:{code:'" + code + "'}}"),
+                        _ => (201, body)
+                    };
+                }
+                if (request.RequestUri.AbsolutePath.EndsWith("changes"))
+                {
+                    queries.Add(request.RequestUri.Query);
+                    return queries.Count switch
+                    {
+                        1 => (200, "{next_cursor:'old',has_more:false,changes:[{track_id:'" + oldId + "',change:'" + kind + "',revision:'one'}]}"),
+                        2 => (410, "{error:{code:'cursor_expired'}}"),
+                        3 => (200, "{next_cursor:'fresh',has_more:false,changes:[{track_id:'x',change:'upsert',revision:'two'}]}"),
+                        _ => (200, "{next_cursor:'fresh',has_more:false,changes:[]}")
+                    };
+                }
+                if (request.RequestUri.Query == "?revision=one") return (404, "{error:{code:'track_not_found'}}");
+                return (200, "{revision:'two',track:{schema_version:2,id:'x',isrc:'USABC1234567',audio:{sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'},genres:['House']}}");
+            };
+            using var http = new System.Net.Http.HttpClient(server);
+            bool Dispatch() => SyncApply.Run(config, new Uri("https://sync.invalid"), "synthetic", 5, http, () => false, null);
+            Assert.Throws<InvalidDataException>(() => Dispatch());
+            Assert.That(Dispatch());
+            Assert.That(Dispatch());
+            Assert.That(queries, Is.EqualTo(new[] { "", "?cursor=old", "", "?cursor=fresh" }));
+            Assert.That(reports.Count, Is.EqualTo(3));
+            Assert.That(reports[1], Is.EqualTo(reports[0]));
+            Assert.That((string)Newtonsoft.Json.Linq.JObject.Parse(reports[2])["status"], Is.EqualTo("applied"));
+            using var final = Open();
+            Assert.That(new RekordboxWorkflowRepository(final).GetAssignedTagNames("21372204", WorkflowTaxonomy.LoadDefault().Categories.Genres), Does.Contain("House"));
+        }
+
         [Test]
         public void DeletedTrackReportDoesNotBlockNextUpsertAfterRestart()
         {
@@ -122,7 +179,8 @@ namespace CueGen.Test
                     return pages++ switch
                     {
                         0 => (200, "{next_cursor:'a',has_more:false,changes:[{track_id:'x',change:'deleted',revision:'one'}]}"),
-                        1 => (200, "{next_cursor:'b',has_more:false,changes:[{track_id:'x',change:'upsert',revision:'two'}]}"),
+                        1 => (200, "{next_cursor:'a',has_more:false,changes:[]}"),
+                        2 => (200, "{next_cursor:'b',has_more:false,changes:[{track_id:'x',change:'upsert',revision:'two'}]}"),
                         _ => (200, "{next_cursor:'b',has_more:false,changes:[]}")
                     };
                 return (200, "{revision:'two',track:{schema_version:2,id:'x',isrc:'USABC1234567',audio:{sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'},genres:['House']}}");
@@ -131,11 +189,11 @@ namespace CueGen.Test
             bool Dispatch() => SyncApply.Run(config, new Uri("https://sync.invalid"), "synthetic", 5, http, () => false, null);
             Assert.Throws<InvalidDataException>(() => Dispatch());
             Assert.Throws<InvalidDataException>(() => Dispatch());
-            Assert.That(pages, Is.EqualTo(1));
-            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
-            // Only the deletion's track_not_found is terminal. The upsert must retry.
-            Assert.Throws<InvalidDataException>(() => Dispatch());
             Assert.That(pages, Is.EqualTo(2));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            // An empty incremental feed didn't confirm the missing revision. The upsert must retry too.
+            Assert.Throws<MissingReportTargetException>(() => Dispatch());
+            Assert.That(pages, Is.EqualTo(3));
             Assert.That(Dispatch());
             Assert.That(reports.Count, Is.EqualTo(5));
             Assert.That(reports.Take(3).Distinct().Count(), Is.EqualTo(1));
