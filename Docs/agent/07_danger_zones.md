@@ -48,6 +48,18 @@ Before editing: isolate it from normal import, add explicit dry-run/preflight, u
 
 Validation: dedicated temporary-directory tests for MP3 and FLAC, failure injection around Demucs/file moves/transactions, and rollback verification.
 
+## Server sync: agent token, cursor, and audio
+
+Paths: `CueGen/sync/`, `CueGen.Console/Program.cs` (`RunSync`).
+
+Why sensitive: the agent token (`rbt_…`) grants library, audio, and result-reporting scopes; the cursor decides which changes are skipped; downloaded audio is later applied to Rekordbox.
+
+What can break: token leakage through logs, exceptions, or a manifest URL on another origin; lost changes if the cursor is saved before the whole pass is handled; a corrupt or truncated file applied as a track.
+
+Before editing: read `Docs/agent/sync/sync-protocol.md`. The token comes only from env/`.env` or `--agent-token-file`, never a command-line value, and is attached only to same-origin requests. Save the cursor only after `has_more` is false. Never promote a `.part` file before both size and sha256 match the manifest. Keep `--sync --dryrun` free of POSTs, audio requests, and state-file writes. Keep `OperationId` deterministic so retries replay instead of conflicting.
+
+Validation: `dotnet test CueGen.Test/CueGen.Test.csproj --filter Sync`; tests assert the token never appears in `ToString()`/exception text, cursor state is byte-identical after a failed pass, and corrupt downloads leave no file.
+
 ## Dry-run and exit status
 
 Paths: `CueGen/Generator.cs`, `CueGen/StemSeparator.cs`, `CueGen.Console/Program.cs`.
