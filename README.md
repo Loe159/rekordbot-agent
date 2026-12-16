@@ -44,6 +44,10 @@ Serato integration writes cue points information to ID3 tags within the media fi
 
 Voir [AIRTABLE_SYNC.md](AIRTABLE_SYNC.md) pour la configuration, les champs exacts et les précautions liées à `master.db`.
 
+## Rekordbot server sync
+
+`--sync --dryrun` pulls the change feed from a Rekordbot V2 server and prints the pending changes as JSON, without touching Rekordbox, the cursor state file, the audio cache, or server results. Configure it with `REKORDBOT_SERVER_URL` (or `--server-url=`), `REKORDBOT_AGENT_TOKEN` (or `--agent-token-file=`, a file containing the `rbt_…` token), and optionally `REKORDBOT_SYNC_STATE` (or `--sync-state=`). Plain `--sync` (applying tracks to Rekordbox) is not implemented yet and exits with code 1. The protocol is documented in [Docs/agent/sync/](Docs/agent/sync/).
+
 ## Usage
 
 CueGen is a console application (open an issue if you're interested in a GUI).

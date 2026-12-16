@@ -25,7 +25,7 @@ rekordbot-agent (formerly RekordBot, a CueGen fork) is a .NET CLI that reads aud
 - Enter the toolchain: `nix develop` (.NET SDK 8, `DOTNET_ROLL_FORWARD=Major` so the net6.0 tests run)
 - Restore: `dotnet restore`
 - Build: `dotnet build -c Release`
-- Test: `dotnet test CueGen.Test/CueGen.Test.csproj` (228 tests, passes on Linux)
+- Test: `dotnet test CueGen.Test/CueGen.Test.csproj` (233 tests, passes on Linux)
 
 See `Docs/agent/06_build_test_run.md` for environment variables and caveats.
 

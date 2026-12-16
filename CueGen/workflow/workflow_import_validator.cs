@@ -138,7 +138,7 @@ namespace CueGen.Workflow
                 errors.Add($"{field} values must be unique");
         }
 
-        internal void ValidateHotCues(IList<WorkflowHotCue> hotCues, ICollection<string> errors)
+        private void ValidateHotCues(IList<WorkflowHotCue> hotCues, ICollection<string> errors)
         {
             if (hotCues == null)
                 return;

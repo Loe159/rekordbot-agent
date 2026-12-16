@@ -69,6 +69,15 @@ Purpose: query Beatport and Soundcharts.
 - Status: these files are untracked at audit time while tracked generator code references them. They must be committed or removed before the repository can be reproduced.
 - Target boundary: recording resolution belongs to the upstream workflow; RekordBot should consume resolved data rather than perform mandatory lookups.
 
+## Server sync client
+
+Purpose: pull validated tracks from the Rekordbot V2 server (sync protocol v1, contract in `Docs/agent/sync/`).
+
+- Files: `CueGen/sync/` (namespace `CueGen.Sync`): `sync_client_options.cs` (`SyncClientOptions`: server URL, agent token, cursor state path), `sync_models.cs` (wire DTOs), `sync_api_exception.cs` (`SyncApiException` for the `{"error": {...}}` envelope, `AudioIntegrityException`), `sync_client.cs` (`SyncClient`: changes, track by revision, status, audio manifest, result reports with a content-derived `OperationId`), `sync_audio_download.cs` (resumable `.part` download verified by size and sha256 before an atomic move), `sync_state_store.cs` (`SyncStateStore`: atomic cursor file, ignored when the server URL changes), `sync_change_feed.cs` (`SyncChangeFeed`: paged pass, cursor saved only after the whole pass, one restart on `410 cursor_expired`).
+- External interactions: HTTP to the configured server only; the bearer token is never sent to another origin nor logged.
+- CLI: `--sync --dryrun` lists pending changes without touching Rekordbox, the cursor file, the audio cache, or server results. Plain `--sync` exits 1 until applying tracks to Rekordbox is implemented.
+- Tests: `CueGen.Test/sync_*_tests.cs` with `CueGen.Test/fake_http_message_handler.cs` (no network).
+
 ## Tests and fixtures
 
 Purpose: verify database reads/writes, cue generation, ANLZ parsing, filters, loops, dry-run behavior, and Energy My Tags.

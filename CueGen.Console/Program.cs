@@ -1,5 +1,6 @@
 ﻿using CueGen.Analysis;
 using Mono.Options;
+using CueGen.Sync;
 using CueGen.Workflow;
 using Newtonsoft.Json;
 using NLog;
@@ -13,6 +14,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace CueGen.Console
 {
@@ -27,42 +29,13 @@ namespace CueGen.Console
         bool RekordboxReport;
         string ImportPath;
         string TaxonomyPath;
-
-        static int RunSync(string[] args)
-        {
-            try
-            {
-                var config = new Config();
-                var maps = new List<string>();
-                var retention = 5;
-                var apply = false;
-                var options = new OptionSet
-                {
-                    { "sync-apply", v => apply = v != null },
-                    { "sync-retain=", (int v) => retention = v },
-                    { "db|database=", v => config.DatabasePath = v },
-                    { "dryrun", v => config.DryRun = v != null },
-                    { "write-genre", v => config.WriteGenreColumn = v != null },
-                    { "path-map=", v => maps.Add(v) }
-                };
-                if (options.Parse(args).Count != 0 || !apply || retention < 1 || string.IsNullOrWhiteSpace(config.DatabasePath))
-                    throw new ArgumentException();
-                config.PathMap = WorkflowPathMap.Parse(Environment.GetEnvironmentVariable("REKORDBOT_PATH_MAP"), "REKORDBOT_PATH_MAP")
-                    .Override(WorkflowPathMap.Parse(string.Join(";", maps), "--path-map"));
-                var server = new Uri(Environment.GetEnvironmentVariable("REKORDBOT_SERVER_URL"));
-                return SyncApply.Run(config, server, Environment.GetEnvironmentVariable("REKORDBOT_TOKEN"), retention,
-                    System.Console.WriteLine) ? 0 : 1;
-            }
-            catch (Exception)
-            {
-                System.Console.Error.WriteLine("Sync stopped. Check --db, sync options, REKORDBOT_SERVER_URL, REKORDBOT_TOKEN, journal and server availability.");
-                return 1;
-            }
-        }
+        bool Sync;
+        string ServerUrl;
+        string AgentTokenFile;
+        string SyncStatePath;
 
         static int Main(string[] args)
         {
-            if (args.Contains("--sync-apply")) return RunSync(args);
             LoadDotEnv();
             try
             {
@@ -110,6 +83,10 @@ namespace CueGen.Console
                         { "airtable-sync", "Import Airtable tracks waiting for Rekordbox preparation", v => program.AirtableSync = v != null },
                         { "workflow-hotcues|generate-workflow-hotcues", "Generate deterministic workflow Hot Cues and Memory Cues for tracks selected by --glob", v => program.Config.GenerateWorkflowHotCues = v != null },
                         { "preserve-workflow-placements", "Update workflow B/F/H while preserving other existing managed Hot Cues and all Memory Cues", v => program.Config.PreserveWorkflowPlacements = v != null },
+                        { "sync", "Pull changes from the Rekordbot server; only --dryrun is supported for now (lists pending changes, touches nothing)", v => program.Sync = v != null },
+                        { "server-url=", "Rekordbot server base URL for --sync (overrides REKORDBOT_SERVER_URL)", v => program.ServerUrl = v },
+                        { "agent-token-file=", "File containing the agent token for --sync (overrides REKORDBOT_AGENT_TOKEN)", v => program.AgentTokenFile = v },
+                        { "sync-state=", "Sync cursor state file for --sync (overrides REKORDBOT_SYNC_STATE)", v => program.SyncStatePath = v },
                         { "taxonomy=", "Workflow 2.0 taxonomy JSON (default is embedded)", v => program.TaxonomyPath = v },
                         { "path-map=", "Map a Windows drive in Rekordbox track paths to a local directory, e.g. C:=/home/me/.wine/drive_c (repeatable, ';' separates several; overrides REKORDBOT_PATH_MAP)", v => pathMaps.Add(v) },
                         { "hc|hotcues", "Create hot cue points instead of memory cue points", v => program.Config.HotCues = v != null },
@@ -223,6 +200,9 @@ namespace CueGen.Console
                     return 1;
                 }
 
+                if (program.Sync)
+                    return program.RunSync();
+
                 if (program.RekordboxReport)
                     program.Config.DryRun = true;
 
@@ -232,6 +212,57 @@ namespace CueGen.Console
             {
                 Log.Fatal(ex, "An error has occurred");
                 return 2;
+            }
+        }
+
+        int RunSync()
+        {
+            if (!string.IsNullOrWhiteSpace(ImportPath) || AirtableSync || Config.GenerateWorkflowHotCues
+                || RekordboxReport || DeactivateGeneratedLoops)
+            {
+                Log.Error("--sync cannot be combined with --import, --airtable-sync, --workflow-hotcues, --rekordbox-report or --deactivate-generated-loops");
+                return 1;
+            }
+
+            if (!Config.DryRun)
+            {
+                Log.Error("--sync can only run with --dryrun for now: applying synced tracks to Rekordbox is not implemented yet");
+                return 1;
+            }
+
+            try
+            {
+                var options = SyncClientOptions.Load(Environment.GetEnvironmentVariable)
+                    .WithServerUrl(ServerUrl)
+                    .WithTokenFromFile(AgentTokenFile)
+                    .WithStatePath(SyncStatePath);
+                options.Validate();
+                Log.Info("Sync options: {0}", options);
+
+                var client = new SyncClient(options);
+                var store = new SyncStateStore(options.StatePath, options.ServerUrl);
+                var result = new SyncChangeFeed(client, store).Run(new SyncChangeCollector(), persistCursor: false);
+                var output = new
+                {
+                    dry_run = true,
+                    restarted = result.Restarted,
+                    until = result.Until,
+                    changes = result.Changes.Select(c => new { track_id = c.TrackId, change = c.Change, revision = c.Revision })
+                };
+                System.Console.Out.WriteLine(JsonConvert.SerializeObject(output, Formatting.Indented));
+                return 0;
+            }
+            catch (SyncApiException ex)
+            {
+                Log.Error("Sync server error: HTTP {0} {1}: {2} (request_id {3})",
+                    (int)ex.StatusCode, ex.Code, ex.Message, ex.RequestId ?? "none");
+                return 1;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException
+                || ex is IOException || ex is TaskCanceledException)
+            {
+                Log.Error("Sync failed: {0}", ex.Message);
+                return 1;
             }
         }
 
@@ -273,8 +304,6 @@ namespace CueGen.Console
         static void ShowHelp(OptionSet p)
         {
             System.Console.WriteLine("Usage: CueGen.Console [OPTION]...");
-            System.Console.WriteLine("Sync: --sync-apply --db FILE [--dryrun] [--sync-retain N] [--path-map MAP] [--write-genre]");
-            System.Console.WriteLine("Requires REKORDBOT_SERVER_URL and REKORDBOT_TOKEN.");
             System.Console.WriteLine("Create Rekordbox cue points from MIK cue points.");
             System.Console.WriteLine("Version " + Version);
             System.Console.WriteLine("Append - to option to disable it, e.g. --progress- or -b-.");

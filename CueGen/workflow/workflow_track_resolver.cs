@@ -94,7 +94,7 @@ namespace CueGen.Workflow
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
 
-        internal static string NormalizeIsrc(string value)
+        private static string NormalizeIsrc(string value)
         {
             if (string.IsNullOrWhiteSpace(value))
                 return string.Empty;
@@ -102,7 +102,7 @@ namespace CueGen.Workflow
             return new string(value.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
         }
 
-        internal static string NormalizeText(string value)
+        private static string NormalizeText(string value)
         {
             return (value ?? string.Empty).Trim().Normalize(NormalizationForm.FormC);
         }

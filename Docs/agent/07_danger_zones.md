@@ -1,11 +1,5 @@
 # Danger zones
 
-## Sync recovery
-
-Use one canonical database path and one server. Close Rekordbox before writes: process checks are not a lock. A running or uncertain process, busy database or SQLite sidecar defers work. Never delete sidecars to bypass this. Rerun after clean shutdown; pending revisions are retried even on an empty feed. Failed tracks do not undo earlier commits. Newer revisions supersede pending work.
-
-Keep the adjacent `.sync-<server hash>.json` with its database. Stop on corruption or lock contention; check for another agent and recover a known-good matching state rather than editing the cursor. The database and journal commit separately: interrupted attempts recompute the diff; unacknowledged results resend with the same operation ID. For a skipped deletion, `404 track_not_found` ends retries immediately. For other `404 track_not_found` or `404 revision_not_found` reports, restart checks the feed before retiring the report: a newer revision must supersede it or a complete reset snapshot must omit the track. Otherwise the report stays queued. Local tracks are never deleted by sync. A crash after commit may therefore produce a no-difference skip. Before restoring, preserve both current files, verify the backup independently and reconcile journal state with the restored snapshot; a newer journal can suppress needed replay.
-
 ## Credentials and tracked local configuration
 
 Paths: `CueGen/Config.cs`, `CueGen/Generator.cs`, `.env`, `appveyor.yml`, and `CueGen/key.snk`.
@@ -53,6 +47,18 @@ What can break: media files, stem analysis, metadata, cue ownership, and databas
 Before editing: isolate it from normal import, add explicit dry-run/preflight, use recoverable file replacement, validate resolved paths, and back up both database and analysis files.
 
 Validation: dedicated temporary-directory tests for MP3 and FLAC, failure injection around Demucs/file moves/transactions, and rollback verification.
+
+## Server sync: agent token, cursor, and audio
+
+Paths: `CueGen/sync/`, `CueGen.Console/Program.cs` (`RunSync`).
+
+Why sensitive: the agent token (`rbt_…`) grants library, audio, and result-reporting scopes; the cursor decides which changes are skipped; downloaded audio is later applied to Rekordbox.
+
+What can break: token leakage through logs, exceptions, or a manifest URL on another origin; lost changes if the cursor is saved before the whole pass is handled; a corrupt or truncated file applied as a track.
+
+Before editing: read `Docs/agent/sync/sync-protocol.md`. The token comes only from env/`.env` or `--agent-token-file`, never a command-line value, and is attached only to same-origin requests. Save the cursor only after `has_more` is false. Never promote a `.part` file before both size and sha256 match the manifest. Keep `--sync --dryrun` free of POSTs, audio requests, and state-file writes. Keep `OperationId` deterministic so retries replay instead of conflicting.
+
+Validation: `dotnet test CueGen.Test/CueGen.Test.csproj --filter Sync`; tests assert the token never appears in `ToString()`/exception text, cursor state is byte-identical after a failed pass, and corrupt downloads leave no file.
 
 ## Dry-run and exit status
 

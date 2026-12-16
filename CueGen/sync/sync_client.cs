@@ -1,111 +1,176 @@
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
-namespace CueGen
+namespace CueGen.Sync
 {
-    internal sealed class MissingReportTargetException : IOException { }
-
-    internal sealed class SyncClient
+    /// <summary>
+    /// Client for the Rekordbot server sync protocol v1 (Docs/agent/sync/sync-protocol.md).
+    /// The agent token is sent per request and only to the server's own origin; it is never logged.
+    /// </summary>
+    public sealed partial class SyncClient
     {
-        private readonly HttpClient http;
-        private readonly Uri root;
-        private readonly AuthenticationHeaderValue auth;
+        public const int MaxPageSize = 500;
+        public const int MaxReasonLength = 1000;
 
-        public SyncClient(HttpClient http, Uri origin, string token)
+        private static readonly Regex Sha256Pattern = new Regex("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
+        private static readonly Regex TrackIdPattern = new Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", RegexOptions.CultureInvariant);
+        private static readonly Regex RevisionPattern = new Regex("^(?:[0-9a-f]{40}|[0-9a-f]{64})$", RegexOptions.CultureInvariant);
+        private static readonly Regex OperationIdPattern = new Regex("^[A-Za-z0-9_-]{8,128}$", RegexOptions.CultureInvariant);
+
+        private readonly SyncClientOptions options;
+        private readonly HttpClient httpClient;
+
+        public SyncClient(SyncClientOptions options, HttpClient httpClient = null)
         {
-            if ((origin.Scheme != "https" && !(origin.Scheme == "http" && origin.IsLoopback))
-                || origin.AbsolutePath != "/" || origin.UserInfo != "" || origin.Query != "" || origin.Fragment != ""
-                || string.IsNullOrWhiteSpace(token)) throw new InvalidDataException();
-            this.http = http;
-            root = new Uri(origin, "/api/v1/sync/");
-            auth = new AuthenticationHeaderValue("Bearer", token);
+            this.options = options ?? throw new ArgumentNullException(nameof(options));
+            options.Validate();
+            this.httpClient = httpClient ?? new HttpClient();
         }
 
-        private JObject Send(string path, SyncResult result = null, bool allowExpiry = false)
+        public Uri ServerUrl => options.ServerUrl;
+
+        public SyncChangesPage GetChanges(string cursor, int limit = 100)
         {
-            using var request = new HttpRequestMessage(result == null ? HttpMethod.Get : HttpMethod.Post, new Uri(root, path));
-            request.Headers.Authorization = auth;
-            if (result != null) request.Content = new StringContent(JsonConvert.SerializeObject(result), Encoding.UTF8, "application/json");
-            try
+            if (limit < 1 || limit > MaxPageSize)
+                throw new ArgumentOutOfRangeException(nameof(limit), $"limit must be between 1 and {MaxPageSize}");
+
+            var query = new List<string>();
+            if (!string.IsNullOrEmpty(cursor))
+                query.Add("cursor=" + Uri.EscapeDataString(cursor));
+            query.Add("limit=" + limit);
+            return GetJson<SyncChangesPage>("api/v1/sync/changes?" + string.Join("&", query));
+        }
+
+        public SyncTrack GetTrack(string trackId, string revision = null)
+        {
+            RequireTrackId(trackId, nameof(trackId));
+            if (revision != null && !RevisionPattern.IsMatch(revision))
+                throw new ArgumentException("revision must be 40 or 64 lowercase hex characters", nameof(revision));
+
+            var path = "api/v1/sync/tracks/" + Uri.EscapeDataString(trackId);
+            if (revision != null)
+                path += "?revision=" + revision;
+            return GetJson<SyncTrack>(path);
+        }
+
+        public SyncStatusResponse GetStatus(SyncStatusQuery query = null)
+        {
+            var parameters = new List<string>();
+            if (query != null)
             {
-                using var response = http.SendAsync(request).GetAwaiter().GetResult();
-                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                var json = JsonConvert.DeserializeObject<JObject>(body, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
-                if (allowExpiry && response.StatusCode == HttpStatusCode.Gone && (string)json?.SelectToken("error.code") == "cursor_expired") return null;
-                if (response.StatusCode == HttpStatusCode.NotFound && result != null)
+                if (!string.IsNullOrEmpty(query.TrackId))
+                    parameters.Add("track_id=" + Uri.EscapeDataString(query.TrackId));
+                if (!string.IsNullOrEmpty(query.State))
+                    parameters.Add("state=" + Uri.EscapeDataString(query.State));
+                if (!string.IsNullOrEmpty(query.After))
+                    parameters.Add("after=" + Uri.EscapeDataString(query.After));
+                if (query.Limit.HasValue)
                 {
-                    var code = (string)json?.SelectToken("error.code");
-                    if (code == "track_not_found" && result.Status == "skipped" && result.Reason == SyncResult.DeletionReason)
-                        return null;
-                    if (code == "revision_not_found" || code == "track_not_found") throw new MissingReportTargetException();
+                    if (query.Limit < 1 || query.Limit > MaxPageSize)
+                        throw new ArgumentOutOfRangeException(nameof(query), $"limit must be between 1 and {MaxPageSize}");
+                    parameters.Add("limit=" + query.Limit.Value);
                 }
-                if (json == null || !(response.StatusCode == HttpStatusCode.OK || result != null && response.StatusCode == HttpStatusCode.Created))
-                    throw new InvalidDataException();
-                return json;
             }
-            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException || e is JsonException)
+            var path = "api/v1/sync/status" + (parameters.Count == 0 ? string.Empty : "?" + string.Join("&", parameters));
+            return GetJson<SyncStatusResponse>(path);
+        }
+
+        public AudioManifest GetAudioManifest(string sha256)
+        {
+            RequireSha256(sha256, nameof(sha256));
+            return GetJson<AudioManifest>("api/v1/audio/" + sha256 + "/manifest");
+        }
+
+        public SyncReportResponse ReportResult(SyncResultRequest result)
+        {
+            if (result == null)
+                throw new ArgumentNullException(nameof(result));
+            if (result.OperationId == null || !OperationIdPattern.IsMatch(result.OperationId))
+                throw new ArgumentException("operation_id must be 8-128 characters of [A-Za-z0-9_-]", nameof(result));
+            RequireTrackId(result.TrackId, nameof(result));
+            if (result.Revision == null || !RevisionPattern.IsMatch(result.Revision))
+                throw new ArgumentException("revision must be 40 or 64 lowercase hex characters", nameof(result));
+            if (result.Status != SyncResultStatus.Applied
+                && (string.IsNullOrEmpty(result.Reason) || result.Reason.Length > MaxReasonLength))
+                throw new ArgumentException($"A skipped or failed result needs a reason of 1-{MaxReasonLength} characters", nameof(result));
+            if (result.Reason != null && result.Reason.Length > MaxReasonLength)
+                throw new ArgumentException($"reason must be at most {MaxReasonLength} characters", nameof(result));
+
+            using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/results"));
+            request.Content = new StringContent(JsonConvert.SerializeObject(result), Encoding.UTF8, "application/json");
+            using var response = httpClient.SendAsync(request).GetAwaiter().GetResult();
+            var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (response.StatusCode != HttpStatusCode.Created && response.StatusCode != HttpStatusCode.OK)
+                throw SyncApiException.FromResponse(response, body);
+
+            return new SyncReportResponse
             {
-                throw new InvalidDataException("Sync request failed");
-            }
+                Outcome = response.StatusCode == HttpStatusCode.Created ? SyncReportOutcome.Created : SyncReportOutcome.Replayed,
+                Record = string.IsNullOrWhiteSpace(body) ? null : JsonConvert.DeserializeObject<SyncResultRecord>(body)
+            };
         }
 
-        private static string Text(JToken obj, string field)
+        /// <summary>
+        /// Deterministic operation id: retrying the same report after a crash replays it (200)
+        /// instead of conflicting (409).
+        /// </summary>
+        public static string OperationId(string trackId, string revision, SyncResultStatus status, string reason)
         {
-            if (!(obj is JObject) || obj[field]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)obj[field]))
-                throw new InvalidDataException();
-            return (string)obj[field];
+            var statusText = status.ToString().ToLowerInvariant();
+            var input = string.Join("\n", trackId ?? string.Empty, revision ?? string.Empty, statusText, reason ?? string.Empty);
+            using var sha = SHA256.Create();
+            return "op_" + ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(input))).Substring(0, 40);
         }
 
-        public SyncPass Changes(string cursor)
+        private T GetJson<T>(string relativePath)
         {
-            var changes = new List<SyncChange>();
-            var pages = new HashSet<string>();
-            var reset = false;
-            while (true)
-            {
-                if (!pages.Add(cursor)) throw new InvalidDataException();
-                var page = Send("changes" + (cursor == null ? "" : "?cursor=" + Uri.EscapeDataString(cursor)), allowExpiry: !reset && cursor != null);
-                if (page == null)
-                {
-                    reset = true;
-                    cursor = null;
-                    pages.Clear();
-                    changes.Clear();
-                    continue;
-                }
-                if (!(page["changes"] is JArray items) || page["has_more"]?.Type != JTokenType.Boolean) throw new InvalidDataException();
-                foreach (var item in items)
-                {
-                    var kind = Text(item, "change");
-                    if (kind != "deleted" && kind != "upsert") throw new InvalidDataException();
-                    changes.Add(new SyncChange(Text(item, "track_id"), Text(item, "revision"), kind == "deleted"));
-                }
-                cursor = Text(page, "next_cursor");
-                if (!(bool)page["has_more"]) return new SyncPass(cursor, changes, reset);
-            }
+            using var request = CreateRequest(HttpMethod.Get, new Uri(options.ServerUrl, relativePath));
+            using var response = httpClient.SendAsync(request).GetAwaiter().GetResult();
+            var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw SyncApiException.FromResponse(response, body);
+            return JsonConvert.DeserializeObject<T>(body);
         }
 
-        public JObject Track(SyncChange change)
+        private HttpRequestMessage CreateRequest(HttpMethod method, Uri url)
         {
-            if (change.Id == "." || change.Id == "..") throw new InvalidDataException();
-            var json = Send("tracks/" + Uri.EscapeDataString(change.Id) + "?revision=" + Uri.EscapeDataString(change.Revision));
-            if (Text(json, "revision") != change.Revision || Text(json["track"], "id") != change.Id) throw new InvalidDataException();
-            return (JObject)json["track"];
+            var request = new HttpRequestMessage(method, url);
+            if (options.HasToken && IsSameOrigin(url, options.ServerUrl))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            return request;
         }
 
-        public void Report(SyncResult result)
+        private static bool IsSameOrigin(Uri url, Uri server) =>
+            string.Equals(url.Scheme, server.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(url.Host, server.Host, StringComparison.OrdinalIgnoreCase)
+            && url.Port == server.Port;
+
+        private static void RequireTrackId(string trackId, string parameterName)
         {
-            var ack = Send("results", result);
-            if (ack == null) return; // Deleted track: the server cannot store this result.
-            if (Text(ack, "operation_id") != result.OperationId || Text(ack, "track_id") != result.Id
-                || Text(ack, "revision") != result.Revision || Text(ack, "status") != result.Status) throw new InvalidDataException();
+            if (trackId == null || !TrackIdPattern.IsMatch(trackId))
+                throw new ArgumentException("track_id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", parameterName);
+        }
+
+        private static void RequireSha256(string sha256, string parameterName)
+        {
+            if (sha256 == null || !Sha256Pattern.IsMatch(sha256))
+                throw new ArgumentException("sha256 must be 64 lowercase hex characters", parameterName);
+        }
+
+        private static string ToHex(byte[] bytes)
+        {
+            var builder = new StringBuilder(bytes.Length * 2);
+            foreach (var b in bytes)
+                builder.Append(b.ToString("x2"));
+            return builder.ToString();
         }
     }
 }
