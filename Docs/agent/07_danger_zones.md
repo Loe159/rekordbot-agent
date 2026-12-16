@@ -58,7 +58,16 @@ What can break: token leakage through logs, exceptions, or a manifest URL on ano
 
 Before editing: read `Docs/agent/sync/sync-protocol.md`. The token comes only from env/`.env` or `--agent-token-file`, never a command-line value, and is attached only to same-origin requests. Save the cursor only after `has_more` is false. Never promote a `.part` file before both size and sha256 match the manifest. Keep `--sync --dryrun` free of POSTs, audio requests, and state-file writes. Keep `OperationId` deterministic so retries replay instead of conflicting.
 
-Validation: `dotnet test CueGen.Test/CueGen.Test.csproj --filter Sync`; tests assert the token never appears in `ToString()`/exception text, cursor state is byte-identical after a failed pass, and corrupt downloads leave no file.
+Applying (`SyncJournal`, `SyncApplyService`, `SyncTrackApplier`, `SyncWriteGuard`):
+
+- Order is the safety net: the journal is saved before the cursor; a result is saved before it is reported; a pending revision leaves the journal only in the same save that stores its result. A crash at any point replays safely: the importer re-diffs (already matching → `applied`, no second backup) and the same `operation_id` replays (`200`).
+- Deferral (Rekordbox running or unknown, SQLite sidecars, busy/locked database) is never reported; the revision stays pending and is retried even on an empty incremental feed. A newer revision of the same track replaces the pending one.
+- Only a constraint violation is a track failure. Any other SQLite error (wrong key, corrupt or read-only file, I/O) aborts the run with nothing reported, so the server does not mark tracks failed for a database problem.
+- Stale reports: a `404` on a stored report is retired only when the feed proves it obsolete (a newer revision of that track, or a reset snapshot that omits it); a `404 track_not_found` on a skipped deletion is final. Transient errors (5xx, network) keep the report and retry it byte for byte; `409 operation_conflict` is fatal.
+- Sync never deletes Rekordbox tracks, cues outside managed slots, playlists, or user tags.
+- Recovery: a corrupt journal fails closed. Move it aside, run `--sync --dryrun` to inspect, then `--sync` (a missing journal starts from a full snapshot; already applied tracks re-diff as `applied`). A second concurrent run fails on the journal lock. To undo a run, close Rekordbox and copy the newest `master.db.sync-backup.*.db` back over `master.db`.
+
+Validation: `dotnet test CueGen.Test/CueGen.Test.csproj --filter "FullyQualifiedName~Sync|FullyQualifiedName~MutationSafety"` (fake server, copied fixture database); tests assert the token never appears in `ToString()`/exception text, cursor state is byte-identical after a failed pass, and corrupt downloads leave no file.
 
 ## Dry-run and exit status
 

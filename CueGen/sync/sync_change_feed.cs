@@ -44,13 +44,13 @@ namespace CueGen.Sync
             this.pageSize = pageSize;
         }
 
-        public SyncPassResult Run(ISyncChangeHandler handler, bool persistCursor)
+        public SyncPassResult Run(ISyncChangeHandler handler, bool persistCursor, bool fromSnapshot = false)
         {
             if (handler == null)
                 throw new ArgumentNullException(nameof(handler));
 
             var result = new SyncPassResult();
-            var cursor = store.LoadCursor();
+            var cursor = fromSnapshot ? null : store.LoadCursor();
             while (true)
             {
                 SyncChangesPage page;

@@ -5,9 +5,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("CueGen.Test")]
+
 namespace CueGen.Workflow
 {
-    public sealed class WorkflowImportService
+    public sealed partial class WorkflowImportService
     {
         public const string ReviewStatus = "\u00c0 v\u00e9rifier";
         private const string StatusChangeField = "status";
@@ -24,6 +26,19 @@ namespace CueGen.Workflow
             this.taxonomy = taxonomy ?? WorkflowTaxonomy.LoadDefault();
             validator = new WorkflowImportValidator(this.taxonomy);
             resolver = new WorkflowTrackResolver(config.PathMap);
+        }
+
+        // prepare computes the diff on the open connection and returns null when nothing would change.
+        internal SyncWrite ApplySync(SyncWriteGuard guard, Func<SQLiteConnection, Action> prepare)
+        {
+            if (!guard.CanAccess()) return SyncWrite.Deferred;
+            using var database = new SQLiteConnection(new Generator(config).ConnectionString);
+            var apply = prepare(database);
+            if (apply == null) return SyncWrite.Unchanged;
+            if (config.DryRun) return SyncWrite.WouldApply;
+            if (!guard.BeforeWrite()) return SyncWrite.Deferred;
+            database.RunInTransaction(apply);
+            return SyncWrite.Applied;
         }
 
         public WorkflowImportResult ImportFile(string importPath)
