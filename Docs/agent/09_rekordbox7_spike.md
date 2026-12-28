@@ -85,8 +85,8 @@ Rejected: the Windows build inside the prefix. .NET under Wine is fragile, harde
 
 Use a throwaway Wine prefix or a synthetic library, never the real one, with Rekordbox closed.
 
-1. With Rekordbox running, `pgrep -fa rekordbox` must list the process, and `--sync --db <copy>` must exit 3 with `"deferred": true` and no backup. This proves Wine process detection.
-2. Quit Rekordbox, run `--sync --dryrun --db <copy>` and check the `planned` outcomes, then `--sync --db <copy>`: one `master.db.sync-backup.*.db` appears, and a second run reports nothing new (exit 0).
+1. With Rekordbox running, `pgrep -fa rekordbox` must list the process, and `--sync --db <copy>` must exit 3 with `"deferred": true`, `"deferred_reason": "rekordbox_running"` and no backup. This proves Wine process detection.
+2. Quit Rekordbox and check that no `master.db-wal`/`-shm` remains (otherwise `--sync` defers with `sidecar_files`; do not delete them, note it). Run `--rekordbox-report`, then `--sync --dryrun --db <copy>` and check the `planned` outcomes; `sha256sum master.db` must not change and no sidecar may appear. Then `--sync --db <copy>`: one `master.db.sync-backup.*.db` appears, and a second run reports nothing new (exit 0).
 3. Open the copy in Rekordbox 7: check the My Tag genres and Hot Cues on the matched tracks, and that manual cues, playlists and other tags are unchanged.
 4. Only if step 3 is clean: repeat once with `--write-genre` and check the Genre column; this is unverified on Rekordbox 7.
 5. Report the USN values from `--rekordbox-report` before and after.
@@ -120,3 +120,10 @@ Use a throwaway Wine prefix or a synthetic library, never the real one, with Rek
 - `ReportDoesNotModifyDatabase`: the database file is byte-identical after the report and no sidecar file appears.
 - `ReportTextContainsNoRowValues`: row values such as titles and paths never appear in the output.
 - `MaxLocalUsnExceedingLocalUpdateCountIsVisible`: both the registry counter and the per-table maximum USN are printed.
+
+`CueGen.Test/sync_cli_tests.cs` (the real CLI process on a generated SQLCipher database in WAL mode, built from the models, not real Rekordbox 7 DDL, with a loopback server):
+
+- `ReportLeavesDatabaseAndDirectoryUntouched`, `DryRunPlansWithoutWritingOrReporting`: database byte-identical, no new file, nothing reported.
+- `ReportThenDryRunThenApplyThenReplayThenRestore`: one backup identical to the original, a replay changes nothing, the restored backup can be synced again, and playlists, manual cues, user tags and unmanaged tracks are preserved.
+- `ExistingWalDefersWithItsCauseAndIsKept`: exit 3 with `sidecar_files`, no backup, the `-wal` untouched.
+- `FailedTrackTransactionRollsBackOnWalDatabase`: a failed track leaves no partial write.

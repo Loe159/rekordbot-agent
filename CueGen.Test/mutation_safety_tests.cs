@@ -1,3 +1,4 @@
+using CueGen.Sync;
 using System;
 using System.IO;
 using System.Linq;
@@ -140,6 +141,10 @@ namespace CueGen.Test
                 Assert.That(guard.BeforeWrite(), Is.True);
                 running = true;
                 Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.RekordboxRunning));
+                running = false;
+                Assert.That(guard.CanAccess(), Is.True);
+                Assert.That(guard.Deferral, Is.Null, "a later success clears the cause");
                 Assert.That(File.ReadAllBytes(guard.BackupPath), Is.EqualTo(original));
                 Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(2));
             }
@@ -163,6 +168,7 @@ namespace CueGen.Test
                     running = true;
                 });
                 Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.RekordboxRunning));
                 Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(new[] { path }));
             }
 
@@ -175,15 +181,20 @@ namespace CueGen.Test
                 var guard = new SyncWriteGuard(path, isRunning: () => false);
                 Assert.That(guard.CanAccess(), Is.False);
                 Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
                 Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(2));
             }
 
             [Test]
             public void UnknownProcessOrBusyFileDefers()
             {
-                Assert.That(new SyncWriteGuard(path, isRunning: () => throw new InvalidOperationException()).BeforeWrite(), Is.False);
+                var unknown = new SyncWriteGuard(path, isRunning: () => throw new InvalidOperationException());
+                Assert.That(unknown.BeforeWrite(), Is.False);
+                Assert.That(unknown.Deferral, Is.EqualTo(SyncDeferral.RekordboxCheckFailed));
                 using var locked = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                Assert.That(new SyncWriteGuard(path, isRunning: () => false).BeforeWrite(), Is.False);
+                var busy = new SyncWriteGuard(path, isRunning: () => false);
+                Assert.That(busy.BeforeWrite(), Is.False);
+                Assert.That(busy.Deferral, Is.EqualTo(SyncDeferral.DatabaseUnavailable));
                 Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(1));
             }
 

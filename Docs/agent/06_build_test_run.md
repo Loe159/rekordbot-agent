@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 270 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 280 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -139,6 +139,12 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
 - Before the first change of a run, `master.db` is copied to `master.db.sync-backup.<timestamp>.<guid>.db`, verified by size and sha256; only the newest `--sync-retain` (default 5, minimum 1) such backups of that database are kept. A run with nothing to change makes no backup.
 - Each track is written in its own transaction. Outcomes per track: `applied` (changed or already matching), `skipped` (nothing representable, no unique local match, audio mismatch, deletion), `failed` (invalid track, preflight rejected, constraint violation). Results are reported with a deterministic `operation_id`.
 - Exit codes: 0 when nothing is left, 3 when work is left for the next run (Rekordbox running, `-wal`/`-shm`/`-journal` sidecars, busy database, or unacknowledged reports), 1 on error (bad options, server error, unreadable database). The JSON summary on stdout never contains the token.
+- `deferred_reason` in the JSON says why a run deferred (`null` otherwise; the dry run also gives it per `planned` track). It is local output, never sent to the server:
+  - `rekordbox_running`: a Rekordbox process is running. Quit it and run again.
+  - `rekordbox_check_failed`: the process list could not be read, so Rekordbox is assumed to be running.
+  - `sidecar_files`: a `-wal`, `-shm` or `-journal` file sits next to the database. It may hold changes not yet in `master.db`: never delete it by hand; open and quit Rekordbox normally, then run again.
+  - `database_unavailable`: the database is locked, busy, or cannot be opened for writing.
+- `--rekordbox-report` and `--sync --dryrun` leave a cleanly closed database and its directory untouched: they open it as an immutable SQLite file, which creates no `-wal`/`-shm`. When a sidecar already exists they use a normal read-only open instead, so the rows in the `-wal` are read.
 - State: the cursor file (`--sync-state`) plus a journal next to it, `<state>.<hash>.journal.json`, scoped to the database path and server URL.
 
 ## CI and generated outputs

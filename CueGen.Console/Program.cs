@@ -301,6 +301,7 @@ namespace CueGen.Console
                     restarted = summary.Restarted,
                     until = summary.Until,
                     changes,
+                    deferred_reason = summary.DeferralReason,
                     planned = summary.Processed.Select(p => new
                     {
                         track_id = p.TrackId,
@@ -308,7 +309,8 @@ namespace CueGen.Console
                         revision = p.Revision,
                         outcome = p.Outcome.Deferred ? "would-defer" : "would-" + StatusVerb(p.Outcome.Status),
                         changed = p.Outcome.Changed,
-                        reason = p.Outcome.Reason
+                        reason = p.Outcome.Reason,
+                        deferred_reason = p.Outcome.DeferralReason
                     })
                 };
 
@@ -323,6 +325,7 @@ namespace CueGen.Console
                 skipped = done.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
                 failed = done.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
                 deferred = summary.Deferred,
+                deferred_reason = summary.DeferralReason,
                 pending = summary.Pending,
                 unacknowledged = summary.Unacknowledged,
                 backup = report.BackupPath,

@@ -20,10 +20,28 @@ namespace CueGen
         static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
         public Config Config { get; set; }
-        public SQLiteConnectionString ConnectionString => new(Config.DatabasePath,
-            openFlags: Config.DryRun
-                ? SQLiteOpenFlags.ReadOnly
-                : SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite,
+        private const SQLiteOpenFlags OpenUri = (SQLiteOpenFlags)0x40; // SQLITE_OPEN_URI, not exposed by sqlite-net
+
+        public SQLiteConnectionString ConnectionString => Config.DryRun
+            ? ReadOnlyConnectionString()
+            : CreateConnectionString(Config.DatabasePath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite);
+
+        // A plain read-only open of a closed WAL database leaves -wal/-shm files behind, which the sync guard
+        // then takes for Rekordbox. An immutable open creates nothing, but ignores an existing -wal: only use
+        // it when there is none.
+        private SQLiteConnectionString ReadOnlyConnectionString()
+        {
+            if (!string.IsNullOrEmpty(Config.DatabasePath) && !RekordboxSafety.HasSidecarFiles(Config.DatabasePath))
+            {
+                var uri = new Uri(Path.GetFullPath(Config.DatabasePath));
+                if (!uri.IsUnc)
+                    return CreateConnectionString(uri.AbsoluteUri + "?immutable=1", SQLiteOpenFlags.ReadOnly | OpenUri);
+            }
+            return CreateConnectionString(Config.DatabasePath, SQLiteOpenFlags.ReadOnly);
+        }
+
+        private SQLiteConnectionString CreateConnectionString(string databasePath, SQLiteOpenFlags openFlags) => new(databasePath,
+            openFlags: openFlags,
             storeDateTimeAsTicks: false,
             key: Config.UseSqlCipher ? "402fd482c38817c35ffa8ffb8c7d93143b749e7d315df7a81732a1ff43608497" : null,
             dateTimeStringFormat: "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffzzz");
@@ -42,7 +60,7 @@ namespace CueGen
 
         public IList<Cue> GetCues()
         {
-            Log.Info("Getting cues from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting cues from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var cues = db.Table<Cue>().OrderBy(c => c.ID).ToList();
@@ -54,7 +72,7 @@ namespace CueGen
         
         public IList<Artist> GetArtists()
         {
-            Log.Info("Getting artists from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting artists from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var artists = db.Table<Artist>().OrderBy(c => c.ID).ToList();
@@ -66,7 +84,7 @@ namespace CueGen
 
         public IList<Content> GetContents()
         {
-            Log.Info("Getting contents from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting contents from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var contents = db.Table<Content>().OrderBy(c => c.ID).ToList();
@@ -91,7 +109,7 @@ namespace CueGen
 
         public IList<ContentCue> GetContentCues()
         {
-            Log.Info("Getting contentCues from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting contentCues from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var contentCues = db.Table<ContentCue>().OrderBy(c => c.ID).ToList();
@@ -103,7 +121,7 @@ namespace CueGen
 
         public IList<MyTag> GetMyTags()
         {
-            Log.Info("Getting MyTags from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting MyTags from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var myTags = db.Table<MyTag>().OrderBy(c => c.ID).ToList();
@@ -115,7 +133,7 @@ namespace CueGen
 
         public IList<SongMyTag> GetSongMyTags()
         {
-            Log.Info("Getting SongMyTags from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting SongMyTags from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var songMyTags = db.Table<SongMyTag>().OrderBy(c => c.created_at).ToList();
@@ -127,7 +145,7 @@ namespace CueGen
 
         public IList<Key> GetKeys()
         {
-            Log.Info("Getting keys from database {database}", ConnectionString.DatabasePath);
+            Log.Info("Getting keys from database {database}", Config.DatabasePath);
 
             using var db = new SQLiteConnection(ConnectionString);
             var keys = db.Table<Key>().OrderBy(c => c.ID).ToList();
