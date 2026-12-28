@@ -1,3 +1,4 @@
+using CueGen.Sync;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -17,6 +18,9 @@ namespace CueGen
         private readonly bool dryRun;
         public string BackupPath { get; private set; }
 
+        // Why the last CanAccess() refused (a SyncDeferral value), null when it succeeded.
+        public string Deferral { get; private set; }
+
         public SyncWriteGuard(string databasePath, int retention = 5, Func<bool> isRunning = null,
             Action<Stream, Stream> copy = null, bool dryRun = false)
         {
@@ -31,29 +35,35 @@ namespace CueGen
 
         public bool CanAccess()
         {
+            Deferral = FindDeferral();
+            return Deferral == null;
+        }
+
+        private string FindDeferral()
+        {
             try
             {
                 if (isRunning())
-                    return false;
+                    return SyncDeferral.RekordboxRunning;
             }
             catch (Exception)
             {
-                return false;
+                return SyncDeferral.RekordboxCheckFailed;
             }
 
             try
             {
                 RekordboxSafety.ValidateDatabase(path);
                 using var probe = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                return !File.Exists(path + "-wal") && !File.Exists(path + "-shm") && !File.Exists(path + "-journal");
+                return RekordboxSafety.HasSidecarFiles(path) ? SyncDeferral.SidecarFiles : null;
             }
             catch (IOException)
             {
-                return false;
+                return SyncDeferral.DatabaseUnavailable;
             }
             catch (UnauthorizedAccessException)
             {
-                return false;
+                return SyncDeferral.DatabaseUnavailable;
             }
         }
 
@@ -127,6 +137,9 @@ namespace CueGen
 
             return fullPath;
         }
+
+        public static bool HasSidecarFiles(string databasePath) =>
+            File.Exists(databasePath + "-wal") || File.Exists(databasePath + "-shm") || File.Exists(databasePath + "-journal");
 
         public static bool IsRekordboxRunning()
         {

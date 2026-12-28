@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CueGen\CueGen.csproj" />
+    <ProjectReference Include="..\CueGen.Console\CueGen.Console.csproj" />
   </ItemGroup>
 
   <ItemGroup>

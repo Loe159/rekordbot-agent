@@ -251,6 +251,23 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void LockedDatabaseDefersWithoutReporting()
+        {
+            changes = _ => Page("c1", Change("x", RA));
+            using (var other = Open())
+            {
+                other.Execute("BEGIN EXCLUSIVE");
+                var deferred = Run();
+                Assert.That(deferred.Deferred, Is.True);
+                Assert.That(deferred.DeferralReason, Is.EqualTo("database_unavailable"));
+                Assert.That(deferred.Pending, Is.EqualTo(1));
+                other.Execute("ROLLBACK");
+            }
+            Assert.That(reports, Is.Empty);
+            Assert.That(Backups(), Is.Empty);
+        }
+
+        [Test]
         public void StaleReportsRecoverThroughAnExpiredCursorSnapshot()
         {
             // Run 1: x applies, the old deleted track y is skipped; the server is down for both reports.
@@ -357,6 +374,7 @@ namespace CueGen.Test
 
             var deferred = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => true);
             Assert.That(deferred.Summary.Deferred, Is.True);
+            Assert.That(deferred.Summary.DeferralReason, Is.EqualTo("rekordbox_running"));
             Assert.That(deferred.Summary.Pending, Is.EqualTo(1));
             Assert.That(reports, Is.Empty);
             Assert.That(Backups(), Is.Empty);

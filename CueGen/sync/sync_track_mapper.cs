@@ -22,15 +22,25 @@ namespace CueGen.Sync
         public const string DatabaseWriteFailed = "Database write failed";
     }
 
+    // Why a write was deferred. Printed by the CLI as deferred_reason, never sent to the server.
+    public static class SyncDeferral
+    {
+        public const string RekordboxRunning = "rekordbox_running";
+        public const string RekordboxCheckFailed = "rekordbox_check_failed";
+        public const string SidecarFiles = "sidecar_files";
+        public const string DatabaseUnavailable = "database_unavailable";
+    }
+
     // A deferred outcome is never reported: the change stays pending until Rekordbox is closed.
     public sealed class SyncTrackOutcome
     {
         public bool Deferred { get; set; }
+        public string DeferralReason { get; set; }
         public SyncResultStatus Status { get; set; }
         public string Reason { get; set; }
         public bool Changed { get; set; }
 
-        internal static SyncTrackOutcome Defer() => new() { Deferred = true };
+        internal static SyncTrackOutcome Defer(string cause) => new() { Deferred = true, DeferralReason = cause };
         internal static SyncTrackOutcome Of(SyncResultStatus status, string reason = null, bool changed = false) =>
             new() { Status = status, Reason = reason, Changed = changed };
     }
@@ -64,7 +74,7 @@ namespace CueGen.Sync
                 return SyncTrackOutcome.Of(SyncResultStatus.Failed, SyncReasons.InvalidTrack);
             // No network or database work while Rekordbox owns the library.
             if (!guard.CanAccess())
-                return SyncTrackOutcome.Defer();
+                return SyncTrackOutcome.Defer(guard.Deferral);
 
             SyncTrack track;
             try
@@ -82,7 +92,7 @@ namespace CueGen.Sync
             {
                 return importer.ApplySync(guard, db => importer.PrepareSync(db, track.Track)) switch
                 {
-                    Workflow.SyncWrite.Deferred => SyncTrackOutcome.Defer(),
+                    Workflow.SyncWrite.Deferred => SyncTrackOutcome.Defer(guard.Deferral),
                     Workflow.SyncWrite.Unchanged => SyncTrackOutcome.Of(SyncResultStatus.Applied),
                     _ => SyncTrackOutcome.Of(SyncResultStatus.Applied, changed: true)
                 };
@@ -97,7 +107,7 @@ namespace CueGen.Sync
             }
             catch (SQLiteException e) when (e.Result == SQLite3.Result.Busy || e.Result == SQLite3.Result.Locked)
             {
-                return SyncTrackOutcome.Defer();
+                return SyncTrackOutcome.Defer(SyncDeferral.DatabaseUnavailable);
             }
             catch (SQLiteException e) when (e.Result == SQLite3.Result.Constraint)
             {

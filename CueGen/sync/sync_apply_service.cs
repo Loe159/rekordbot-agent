@@ -24,6 +24,7 @@ namespace CueGen.Sync
         public List<SyncChange> Changes { get; } = new List<SyncChange>();
         public List<SyncPlannedChange> Processed { get; } = new List<SyncPlannedChange>();
         public bool Deferred { get; set; }
+        public string DeferralReason { get; set; }
         public int Pending { get; set; }
         public int Unacknowledged { get; set; }
     }
@@ -113,9 +114,10 @@ namespace CueGen.Sync
                 if (outcome.Deferred)
                 {
                     summary.Deferred = true;
+                    summary.DeferralReason ??= outcome.DeferralReason;
                     if (journal.DryRun)
                         continue;
-                    Log.Warn("Rekordbox is running or the database is busy; the remaining tracks stay pending for the next run");
+                    Log.Warn("Database writes deferred ({0}); the remaining tracks stay pending for the next run", outcome.DeferralReason);
                     break;
                 }
                 if (journal.DryRun)

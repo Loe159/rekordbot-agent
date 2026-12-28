@@ -34,8 +34,15 @@ namespace CueGen.Workflow
             if (!guard.CanAccess()) return SyncWrite.Deferred;
             using (var preview = new SQLiteConnection(new Generator(config).ConnectionString))
             {
-                if (prepare(preview) == null) return SyncWrite.Unchanged;
-                if (config.DryRun) return SyncWrite.WouldApply;
+                var changed = prepare(preview) != null;
+                if (!config.DryRun && !changed) return SyncWrite.Unchanged;
+                if (config.DryRun)
+                {
+                    preview.Close();
+                    // The immutable read takes no lock: it only counts if Rekordbox is still closed afterwards.
+                    if (!guard.CanAccess()) return SyncWrite.Deferred;
+                    return changed ? SyncWrite.WouldApply : SyncWrite.Unchanged;
+                }
             }
             // Rekordbox 7 databases use WAL: our own open connection creates -wal/-shm, which the guard
             // would take for Rekordbox. Check and back up with it closed, then diff again before writing.
