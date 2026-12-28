@@ -32,11 +32,17 @@ namespace CueGen.Workflow
         internal SyncWrite ApplySync(SyncWriteGuard guard, Func<SQLiteConnection, Action> prepare)
         {
             if (!guard.CanAccess()) return SyncWrite.Deferred;
+            using (var preview = new SQLiteConnection(new Generator(config).ConnectionString))
+            {
+                if (prepare(preview) == null) return SyncWrite.Unchanged;
+                if (config.DryRun) return SyncWrite.WouldApply;
+            }
+            // Rekordbox 7 databases use WAL: our own open connection creates -wal/-shm, which the guard
+            // would take for Rekordbox. Check and back up with it closed, then diff again before writing.
+            if (!guard.BeforeWrite()) return SyncWrite.Deferred;
             using var database = new SQLiteConnection(new Generator(config).ConnectionString);
             var apply = prepare(database);
             if (apply == null) return SyncWrite.Unchanged;
-            if (config.DryRun) return SyncWrite.WouldApply;
-            if (!guard.BeforeWrite()) return SyncWrite.Deferred;
             database.RunInTransaction(apply);
             return SyncWrite.Applied;
         }

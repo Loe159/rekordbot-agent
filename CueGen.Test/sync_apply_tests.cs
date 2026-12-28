@@ -188,6 +188,23 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void WalDatabaseIsWrittenAndTheLastWriterCheckStillDefers()
+        {
+            using (var db = Open()) Assert.That(db.ExecuteScalar<string>("PRAGMA journal_mode=WAL"), Is.EqualTo("wal"));
+            var before = File.ReadAllBytes(path);
+
+            // Rekordbox started while the changes were being prepared.
+            Assert.That(importer.ApplySync(guard, db => { running = true; return () => { }; }), Is.EqualTo(SyncWrite.Deferred));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            running = false;
+
+            AssertOutcome(Apply(), SyncResultStatus.Applied, changed: true);
+            Assert.That(File.ReadAllBytes(Backups().Single()), Is.EqualTo(before));
+            Assert.That(File.Exists(path + "-wal") || File.Exists(path + "-shm"), Is.False);
+            AssertOutcome(Apply(), SyncResultStatus.Applied);
+        }
+
+        [Test]
         public void UnsafeDatabaseIsNeverOpened()
         {
             File.WriteAllText(path, "invalid");
