@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="workflow\workflow_taxonomy_v2.json" />
+    <EmbeddedResource Include="sync\sync_tag_mapping_v1.json" />
   </ItemGroup>
 
 </Project>

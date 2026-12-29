@@ -50,11 +50,12 @@ namespace CueGen.Sync
         private readonly Func<SyncChange, SyncTrackOutcome> apply;
         private readonly int pageSize;
         private readonly string audioDir;
+        private readonly string mappingVersion;
         // Results the server could not match; retired only once the feed proves them obsolete.
         private readonly HashSet<SyncResultRequest> missingTargets = new HashSet<SyncResultRequest>();
 
         public SyncApplyService(SyncClient client, SyncStateStore store, SyncJournal journal,
-            Func<SyncChange, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null)
+            Func<SyncChange, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null, string mappingVersion = null)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.store = store ?? throw new ArgumentNullException(nameof(store));
@@ -62,6 +63,7 @@ namespace CueGen.Sync
             this.apply = apply ?? throw new ArgumentNullException(nameof(apply));
             this.pageSize = pageSize;
             this.audioDir = audioDir;
+            this.mappingVersion = mappingVersion;
         }
 
         public SyncRunSummary Run()
@@ -71,7 +73,7 @@ namespace CueGen.Sync
             Flush();
 
             var stored = store.LoadCursor();
-            var snapshot = stored == null || stored != state.Cursor || state.AudioDir != audioDir;
+            var snapshot = stored == null || stored != state.Cursor || state.AudioDir != audioDir || state.MappingVersion != mappingVersion;
             var pass = new SyncChangeFeed(client, store, pageSize).Run(new SyncChangeCollector(), persistCursor: false, fromSnapshot: snapshot);
             snapshot |= pass.Restarted;
             summary.Snapshot = snapshot;
@@ -98,6 +100,7 @@ namespace CueGen.Sync
             }
             state.Cursor = pass.NextCursor;
             state.AudioDir = audioDir;
+            state.MappingVersion = mappingVersion;
             journal.Save();
             if (!journal.DryRun)
                 store.SaveCursor(pass.NextCursor);

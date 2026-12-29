@@ -15,7 +15,7 @@ The target repository's four domain tests pass, including the test that rejects 
 |---|---|---|---|
 | Progress | one of To Do, Mood, Energy, Tags, Hot Cues; READY has none | no `status` field in schemas/domain | no status support |
 | Mood | one dominant mood stored as track color | taxonomy/color logic still uses Orange/Green/Red preparation state | optional track color stores MIK energy |
-| Energy | Rekordbox rating 1-5 | export schema has rating 1-5 | MIK energy 1-8 stored as My Tag/color; `Content.Rating` is not written |
+| Energy | Rekordbox rating 1-5 | export schema has rating 1-5; the server sync sends `musical.energy` 1-10 | MIK energy 1-8 stored as My Tag/color; `Content.Rating` is not written. Sync converts 1-10 to 1-5 stars by halving (`(score + 1) / 2`), so 1-2 become one star and 9-10 five |
 | Genres | multiple allowed taxonomy values | schema, validator, tests, and agent require one genre | Beatport genre/subgenre can create multiple My Tags, without taxonomy validation |
 | My Tags | Status, Genre, year/origin, Situation; no global limit | old mood/texture/function model, maximum three | only Energy and Genre roots are created |
 | Hot Cues | fixed A-H roles/colors; A/C/E required | old validator does enforce A/C/E and names | heuristic sequential slots; no A/C/E role validation |
@@ -87,6 +87,7 @@ Add these as focused modules after the contract is frozen:
 | Contract value | Rekordbox destination | Existing reuse |
 |---|---|---|
 | `energy` 1-5 | `djmdContent.Rating` | `Content.Rating` |
+| sync `musical.energy` 1-10 | `djmdContent.Rating` 1-5 | `(score + 1) / 2`; the server scale has ten levels, Rekordbox five stars, so no value is invented or clamped |
 | `mood.color` | `djmdContent.ColorID` | centralize `ColorTable.Colors` mapping |
 | grouped tags | `djmdMyTag` + `djmdSongMyTag` | existing models and USN/timestamp conventions |
 | status | exactly one child under Status, or none for READY | genericized My Tag upsert |
