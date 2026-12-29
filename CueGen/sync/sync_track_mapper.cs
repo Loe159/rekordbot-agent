@@ -1,4 +1,5 @@
 using CueGen.Sync;
+using CueGen.Workflow;
 using Newtonsoft.Json.Linq;
 using SQLite;
 using System;
@@ -14,8 +15,6 @@ namespace CueGen.Sync
     {
         public const string DeletionNotManaged = "Deletion not managed";
         public const string NoManagedFields = "No managed fields";
-        // Some validated values were written and others could not be: never reported as applied.
-        public const string PartiallyApplied = "Partially applied";
         public const string NoUniqueLocalTrack = "No unique local track";
         public const string LocalAudioUnavailable = "Local audio unavailable";
         public const string LocalAudioMismatch = "Local audio hash mismatch";
@@ -23,6 +22,8 @@ namespace CueGen.Sync
         public const string PreflightRejected = "Rekordbox preflight rejected the track";
         public const string DatabaseWriteFailed = "Database write failed";
         public const string AudioReady = "Audio file ready, import it in Rekordbox";
+        // Some validated values were written and the agent cannot represent the rest. Never reported as applied.
+        public const string PartiallyApplied = "Partially applied";
         // Local JSON only, never sent to the server.
         public const string AudioWouldDownload = "Audio file would be downloaded";
         public const string AudioInsufficientSpace = "Not enough disk space for the audio file";
@@ -31,6 +32,23 @@ namespace CueGen.Sync
         public const string AudioIntegrity = "Audio download failed verification";
         public const string AudioDownloadFailed = "Audio download failed";
         public const string AudioUnsupportedType = "Unsupported audio type";
+    }
+
+    // The server accepts at most 1000 characters of reason; the list is cut in whole entries.
+    public static class SyncOutcomes
+    {
+        public const int MaxReasonLength = 1000;
+
+        public static string Unwritten(IList<string> unwritten) =>
+            Truncate(SyncReasons.PartiallyApplied + ". Not written: " + string.Join("; ", unwritten));
+
+        internal static string Truncate(string reason)
+        {
+            if (reason.Length <= MaxReasonLength)
+                return reason;
+            var cut = reason.LastIndexOf("; ", MaxReasonLength - 2, StringComparison.Ordinal);
+            return cut > 0 ? reason.Substring(0, cut) + "; …" : reason.Substring(MaxReasonLength - 1) + "…";
+        }
     }
 
     // Why a write was deferred. Printed by the CLI as deferred_reason, never sent to the server.
@@ -64,6 +82,8 @@ namespace CueGen.Sync
         public bool Changed { get; set; }
         public SyncAudioState Audio { get; set; }
         public string AudioPath { get; set; }
+        // Validated cues that could not be written; the track is reported failed and retried.
+        public IList<SyncUnappliedCue> Unapplied { get; set; }
 
         internal static SyncTrackOutcome Defer(string cause) => new() { Deferred = true, DeferralReason = cause };
         internal static SyncTrackOutcome Of(SyncResultStatus status, string reason = null, bool changed = false) =>
@@ -83,25 +103,6 @@ namespace CueGen.Sync
         public SyncResultStatus Status { get; }
         // No Rekordbox track matches at all, as opposed to an ambiguous or unusable match.
         public bool NotInLibrary { get; }
-    }
-
-    // The reason a server value that could not be written is reported with.
-    public static class SyncOutcomes
-    {
-        // The server accepts at most 1000 characters; the list is cut in whole entries.
-        public const int MaxReasonLength = 1000;
-
-        public static string Unwritten(IList<string> unwritten) =>
-            Truncate(SyncReasons.PartiallyApplied + ". Not written: " + string.Join("; ", unwritten));
-
-        public static string Truncate(string reason)
-        {
-            if (reason.Length <= MaxReasonLength)
-                return reason;
-            // Keep the last entry whole: "…; last" rather than a half value.
-            var cut = reason.LastIndexOf("; ", MaxReasonLength - 2, StringComparison.Ordinal);
-            return cut > 0 ? reason.Substring(0, cut) + "; …" : reason.Substring(0, MaxReasonLength - 1) + "…";
-        }
     }
 
     internal sealed class SyncTrackApplier
@@ -144,18 +145,38 @@ namespace CueGen.Sync
 
             try
             {
-                var unwritten = new List<string>();
-                var write = importer.ApplySync(guard, db => importer.PrepareSync(db, track.Track, audio, tags, unwritten));
                 // Prepare runs twice (preview, then write): one entry per value.
-                unwritten = unwritten.Distinct().ToList();
-                if (unwritten.Count != 0)
-                    return SyncTrackOutcome.Of(SyncResultStatus.Skipped, SyncOutcomes.Unwritten(unwritten), changed: write != Workflow.SyncWrite.Unchanged);
-                return write switch
+                var unwritten = new List<string>();
+                var unapplied = new List<SyncUnappliedCue>();
+                var write = importer.ApplySync(guard, db => importer.PrepareSync(db, track.Track, audio, unapplied, tags, unwritten));
+                SyncTrackOutcome outcome;
+                switch (write)
                 {
-                    Workflow.SyncWrite.Deferred => SyncTrackOutcome.Defer(guard.Deferral),
-                    Workflow.SyncWrite.Unchanged => SyncTrackOutcome.Of(SyncResultStatus.Applied),
-                    _ => SyncTrackOutcome.Of(SyncResultStatus.Applied, changed: true)
-                };
+                    case Workflow.SyncWrite.Deferred:
+                        return SyncTrackOutcome.Defer(guard.Deferral);
+                    case Workflow.SyncWrite.Unchanged:
+                        outcome = SyncTrackOutcome.Of(SyncResultStatus.Applied);
+                        break;
+                    default:
+                        outcome = SyncTrackOutcome.Of(SyncResultStatus.Applied, changed: true);
+                        break;
+                }
+                if (unapplied.Count != 0)
+                {
+                    // Partial writes stay; the track must never be declared applied while validated
+                    // cues are missing.
+                    outcome.Status = SyncResultStatus.Failed;
+                    outcome.Reason = DescribeUnapplied(unapplied);
+                    outcome.Unapplied = unapplied;
+                }
+                else if (unwritten.Count != 0)
+                {
+                    // A value the agent cannot represent is not retried: it needs a wider mapping table.
+                    unwritten = unwritten.Distinct().ToList();
+                    outcome.Status = SyncResultStatus.Skipped;
+                    outcome.Reason = SyncOutcomes.Unwritten(unwritten);
+                }
+                return outcome;
             }
             catch (SyncTrackRejectedException e) when (e.NotInLibrary && audio != null)
             {
@@ -181,6 +202,16 @@ namespace CueGen.Sync
             // Any other SQLite error (wrong key, corrupt file, I/O, read-only) is about the database, not
             // this track: let it abort the run so the revision stays pending instead of being reported failed.
         }
+
+        // Server-facing reason: counts per cause, never cue labels, and well under the 1000-char limit.
+        private static string DescribeUnapplied(IList<SyncUnappliedCue> unapplied)
+        {
+            var counts = unapplied
+                .GroupBy(cue => cue.Reason, StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => $"{group.Key}={group.Count()}");
+            return $"{unapplied.Count} validated cue(s) not applied: {string.Join(", ", counts)}";
+        }
     }
 }
 
@@ -198,18 +229,20 @@ namespace CueGen.Workflow
     {
         private static Exception Invalid() => new SyncTrackRejectedException(SyncResultStatus.Failed, SyncReasons.InvalidTrack);
 
-        // Maps only what the server contract verifies: taxonomy genres, the situations My Tags mapped from
-        // server tags, the energy as a 1-5 Rating and phrase-aligned hot cues. Values that cannot be written
-        // are collected in `unwritten` so the caller can report them instead of claiming everything applied.
+        // Maps every field the server contract validates: taxonomy genres, all hot cues (any slot,
+        // any label, hot loops), memory cues and loops. A cue in a user-validated revision is the
+        // proof; what cannot be written (manual conflict, memory cue limit, outside the track) is
+        // reported as unapplied instead of being dropped or invented.
         // With an audio store, a track missing from Rekordbox is rejected as NotInLibrary so it can be downloaded.
         internal Action PrepareSync(SQLiteConnection db, JObject track, SyncAudioStore audio = null,
-            SyncTagMapping tags = null, ICollection<string> unwritten = null)
+            IList<SyncUnappliedCue> unapplied = null, SyncTagMapping tags = null, ICollection<string> unwritten = null)
         {
+            unapplied?.Clear();
             tags ??= SyncTagMapping.LoadDefault();
             unwritten ??= new List<string>();
             if (track["schema_version"]?.Type != JTokenType.Integer || (int)track["schema_version"] != 2)
                 throw Invalid();
-            foreach (var field in new[] { "genres", "hot_cues", "phrases", "tags" })
+            foreach (var field in new[] { "genres", "hot_cues", "memory_cues", "loops", "phrases", "tags" })
                 if (track[field] != null && track[field].Type != JTokenType.Null && !(track[field] is JArray))
                     throw Invalid();
 
@@ -247,48 +280,14 @@ namespace CueGen.Workflow
 
             var energy = SyncEnergy(track);
 
-            var phraseStarts = (track["phrases"] as JArray ?? new JArray())
-                .Where(p => p is JObject && p["start_ms"]?.Type == JTokenType.Integer)
-                .Select(p => (long)p["start_ms"])
-                .ToHashSet();
-            var cues = new List<WorkflowHotCue>();
-            foreach (var cue in track["hot_cues"] as JArray ?? new JArray())
-            {
-                if (!(cue is JObject) || cue["slot"]?.Type != JTokenType.String || cue["position_ms"]?.Type != JTokenType.Integer)
-                    throw Invalid();
-                var slot = (string)cue["slot"];
-                var position = (long)cue["position_ms"];
-                if (!taxonomy.HotCues.TryGetValue(slot, out var mapping) || position < 0 || position > int.MaxValue)
-                    throw Invalid();
-                // No evidence for vocal, drop-offset or loop verification in the server contract.
-                if (slot == "B" || slot == "C" || slot == "F" || slot == "H" || cue["end_ms"]?.Type > JTokenType.Null
-                    || !phraseStarts.Contains(position))
-                {
-                    unwritten.Add($"hot cue {slot}");
-                    continue;
-                }
-                var label = cue["label"]?.Type == JTokenType.String ? (string)cue["label"] : mapping.Name;
-                if (!mapping.AcceptsName(label))
-                {
-                    unwritten.Add($"hot cue {slot}");
-                    continue;
-                }
-                cues.Add(new WorkflowHotCue { Slot = slot, PositionMs = (int)position, Name = label, Color = mapping.Color, PhraseStartVerified = true });
-            }
-
+            var desired = ParseSyncCues(track);
             var repository = new RekordboxWorkflowRepository(db);
-            if (genres.Count == 0 && cues.Count == 0 && !energy.HasValue && situations.Count == 0)
-            {
-                if (audio != null && MatchSync(repository.GetContents(), repository.GetArtists(), track, audio).Matches.Count == 0)
-                    throw NotInLibrary();
-                throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
-            }
-            var errors = new List<string>();
-            validator.ValidateHotCues(cues, errors);
-            if (errors.Count != 0)
-                throw Invalid();
+            var cleanupOnly = genres.Count == 0 && desired.Count == 0 && !energy.HasValue && situations.Count == 0;
+            var content = ResolveSync(repository, track, audio, cleanupOnly);
+            var plan = repository.PlanSyncCues(content, desired);
+            foreach (var item in plan.Unapplied)
+                unapplied?.Add(item);
 
-            var content = ResolveSync(repository, track, audio);
             var changes = new List<WorkflowImportChange>();
             string primary = null;
             if (genres.Count > 0)
@@ -305,30 +304,117 @@ namespace CueGen.Workflow
                 AddScalarChange(changes, "energy", content.Rating, energy.Value);
             if (situations.Count > 0)
             {
-                // Tags are added, never removed: a mapped value is kept next to what the owner already set.
-                var desired = repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Situations)
-                    .Union(situations, StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToList();
-                AddTagChange(changes, repository, content.ID, "my_tags.situations", taxonomy.Categories.Situations, desired);
+                // Tags are added, never removed: a mapped value stays next to what the owner already set.
+                var owner = repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Situations)
+                    .Union(situations, StringComparer.Ordinal);
+                AddTagChange(changes, repository, content.ID, "my_tags.situations", taxonomy.Categories.Situations, owner);
             }
-            if (cues.Count > 0)
-            {
-                repository.ValidateHotCuePreflight(content, cues);
-                foreach (var old in repository.GetManagedHotCueStates(content.ID, taxonomy))
-                    if (!cues.Any(c => c.Slot == old.Slot))
-                        cues.Add(new WorkflowHotCue { Slot = old.Slot, PositionMs = old.PositionMs, Name = old.Name, LoopBeats = old.LoopBeats, PreserveExistingRow = true });
-                AddHotCueChange(changes, repository, content.ID, cues);
-            }
-            if (changes.Count == 0)
+            if (!plan.Changed && changes.Count == 0)
+                // Nothing to write; the unapplied list still reaches the report through its out list.
                 return null;
             return () =>
             {
                 if (changes.Any(c => c.Field == "genre" || c.Field == "energy"))
                     repository.UpdateMetadata(content, null, energy, changes.Any(c => c.Field == "genre") ? repository.EnsureGenre(primary) : null);
                 if (changes.Any(c => c.Field == "my_tags.genres")) repository.SyncCategory(content.ID, taxonomy.Categories.Genres, genres);
-                if (changes.Any(c => c.Field == "my_tags.situations")) repository.SyncCategory(content.ID, taxonomy.Categories.Situations,
-                    repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Situations).Union(situations, StringComparer.Ordinal));
-                if (changes.Any(c => c.Field == "hot_cues")) repository.SyncHotCues(content, cues, taxonomy);
+                if (changes.Any(c => c.Field == "my_tags.situations"))
+                    repository.SyncCategory(content.ID, taxonomy.Categories.Situations,
+                        repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Situations).Union(situations, StringComparer.Ordinal));
+                if (plan.Changed) repository.ApplySyncCues(content, plan);
             };
+        }
+
+        private const string InvalidCueColor = "Cue colour is not one of the eight Rekordbox colours";
+
+        private static string CueColor(JObject cue)
+        {
+            if (cue["color"] == null || cue["color"].Type == JTokenType.Null)
+                return null;
+            if (cue["color"].Type != JTokenType.String)
+                throw Invalid();
+            var color = (string)cue["color"];
+            if (!new[] { "pink", "red", "orange", "yellow", "green", "aqua", "blue", "purple" }.Contains(color))
+                throw new SyncTrackRejectedException(SyncResultStatus.Failed, InvalidCueColor);
+            return color;
+        }
+
+        private static string CueLabel(JObject cue) =>
+            cue["label"]?.Type == JTokenType.String ? (string)cue["label"] : null;
+
+        // Reads hot_cues, memory_cues and loops into one write list. Malformed entries fail the
+        // track: the server validated them, so anything else is a corrupted document.
+        private List<SyncCue> ParseSyncCues(JObject track)
+        {
+            var cues = new List<SyncCue>();
+            var slots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in track["hot_cues"] as JArray ?? new JArray())
+            {
+                if (!(item is JObject cue) || cue["slot"]?.Type != JTokenType.String || cue["position_ms"]?.Type != JTokenType.Integer)
+                    throw Invalid();
+                var slot = (string)cue["slot"];
+                var position = (long)cue["position_ms"];
+                if (!taxonomy.HotCues.ContainsKey(slot) || position < 0 || position > int.MaxValue || !slots.Add(slot))
+                    throw Invalid();
+                var end = ParseSyncCueEnd(cue, position);
+                var label = CueLabel(cue);
+                cues.Add(new SyncCue
+                {
+                    Id = (string)cue["id"] ?? $"hot-{slot}",
+                    Kind = "hot_cue",
+                    Slot = slot,
+                    PositionMs = (int)position,
+                    EndMs = end,
+                    Label = label ?? taxonomy.HotCues[slot].Name,
+                    Color = CueColor(cue) ?? taxonomy.HotCues[slot].Color.ToLowerInvariant()
+                });
+            }
+            foreach (var item in track["memory_cues"] as JArray ?? new JArray())
+            {
+                if (!(item is JObject cue) || cue["position_ms"]?.Type != JTokenType.Integer)
+                    throw Invalid();
+                var position = (long)cue["position_ms"];
+                if (position < 0 || position > int.MaxValue)
+                    throw Invalid();
+                cues.Add(new SyncCue
+                {
+                    Id = (string)cue["id"] ?? $"memory-{cues.Count}",
+                    Kind = "memory_cue",
+                    PositionMs = (int)position,
+                    Label = CueLabel(cue),
+                    Color = CueColor(cue)
+                });
+            }
+            foreach (var item in track["loops"] as JArray ?? new JArray())
+            {
+                if (!(item is JObject cue) || cue["start_ms"]?.Type != JTokenType.Integer || cue["end_ms"]?.Type != JTokenType.Integer)
+                    throw Invalid();
+                var start = (long)cue["start_ms"];
+                var end = (long)cue["end_ms"];
+                if (start < 0 || end <= start || end > int.MaxValue)
+                    throw Invalid();
+                cues.Add(new SyncCue
+                {
+                    Id = (string)cue["id"] ?? $"loop-{cues.Count}",
+                    Kind = "loop",
+                    PositionMs = (int)start,
+                    EndMs = (int)end,
+                    Label = CueLabel(cue),
+                    Color = CueColor(cue)
+                });
+            }
+            return cues;
+        }
+
+        private static int? ParseSyncCueEnd(JObject cue, long position)
+        {
+            if (cue["end_ms"] == null || cue["end_ms"].Type == JTokenType.Null)
+                return null;
+            if (cue["end_ms"].Type != JTokenType.Integer)
+                throw Invalid();
+            var end = (long)cue["end_ms"];
+            if (end <= position || end > int.MaxValue)
+                throw Invalid();
+            return (int)end;
         }
 
         // The server scores energy 1-10; Rekordbox stars are 1-5, so 1 and 2 become one star, 9 and 10 five.
@@ -388,13 +474,15 @@ namespace CueGen.Workflow
         }
 
         // Only an existing Rekordbox track whose local file has the server's audio hash is touched.
-        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track, SyncAudioStore audio)
+        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track, SyncAudioStore audio, bool cleanupOnly)
         {
             var contents = repository.GetContents();
             var artists = repository.GetArtists();
             var (identity, matches) = MatchSync(contents, artists, track, audio);
-            if (matches.Count == 0)
+            if (matches.Count == 0 && (!cleanupOnly || audio != null))
                 throw NotInLibrary();
+            if (cleanupOnly && (matches.Count != 1 || !repository.HasSyncCues(matches[0].ID)))
+                throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
             if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].FolderPath))
                 throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoUniqueLocalTrack);
 

@@ -28,6 +28,8 @@ namespace CueGen.Sync
         // Work left for the next run, without the tracks that only wait for a manual import.
         public int Pending { get; set; }
         public int ReadyToImport { get; set; }
+        // Tracks whose validated cues could not all be written: reported failed, retried next run.
+        public int Incomplete { get; set; }
         public int Retry { get; set; }
         public int Unacknowledged { get; set; }
     }
@@ -133,11 +135,14 @@ namespace CueGen.Sync
                     summary.ReadyToImport++;
                 if (outcome.Audio == SyncAudioState.Retry)
                     summary.Retry++;
+                if (outcome.Unapplied != null && outcome.Unapplied.Count != 0)
+                    summary.Incomplete++;
                 if (journal.DryRun || outcome.Audio == SyncAudioState.Retry)
                     continue;
 
                 // A ready track stays pending: the run after its manual import applies it without a new revision.
-                if (outcome.Audio != SyncAudioState.Ready)
+                // An incomplete track stays pending too: the next run retries the cues a manual cue blocks.
+                if (outcome.Audio != SyncAudioState.Ready && outcome.Unapplied == null)
                     state.Pending.Remove(change);
                 var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason);
                 if (state.Results.All(r => r.OperationId != operationId))
@@ -153,7 +158,7 @@ namespace CueGen.Sync
                 Flush();
             }
 
-            summary.Pending = state.Pending.Count - summary.ReadyToImport;
+            summary.Pending = state.Pending.Count - summary.ReadyToImport - summary.Incomplete;
             summary.Unacknowledged = state.Results.Count;
             return summary;
         }

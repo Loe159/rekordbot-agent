@@ -330,7 +330,8 @@ namespace CueGen.Console
                         changed = p.Outcome.Changed,
                         reason = p.Outcome.Reason,
                         audio_path = p.Outcome.AudioPath,
-                        deferred_reason = p.Outcome.DeferralReason
+                        deferred_reason = p.Outcome.DeferralReason,
+                        unapplied = UnappliedOutput(p.Outcome)
                     })
                 };
 
@@ -346,6 +347,7 @@ namespace CueGen.Console
                 skipped = final.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
                 failed = final.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
                 ready_to_import = summary.ReadyToImport,
+                incomplete = summary.Incomplete,
                 retry = summary.Retry,
                 deferred = summary.Deferred,
                 deferred_reason = summary.DeferralReason,
@@ -359,10 +361,15 @@ namespace CueGen.Console
                     status = p.Outcome.Audio == SyncAudioState.Retry ? "retry" : p.Outcome.Status.ToString().ToLowerInvariant(),
                     changed = p.Outcome.Changed,
                     reason = p.Outcome.Reason,
-                    audio_path = p.Outcome.AudioPath
+                    audio_path = p.Outcome.AudioPath,
+                    unapplied = UnappliedOutput(p.Outcome)
                 })
             };
         }
+
+        static object UnappliedOutput(SyncTrackOutcome outcome) => outcome.Unapplied == null || outcome.Unapplied.Count == 0
+            ? null
+            : outcome.Unapplied.Select(c => new { id = c.Id, kind = c.Kind, slot = c.Slot, position_ms = c.PositionMs, reason = c.Reason }).ToList();
 
         static string PlannedOutcome(SyncTrackOutcome outcome)
         {

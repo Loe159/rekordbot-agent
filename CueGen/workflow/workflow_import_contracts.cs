@@ -201,4 +201,51 @@ namespace CueGen.Workflow
         public IList<WorkflowHotCueTrackResult> Tracks { get; set; } = new List<WorkflowHotCueTrackResult>();
         public IList<string> Errors { get; set; } = new List<string>();
     }
+
+    // One validated cue from a server revision, as the sync writer consumes it. Slot is null for
+    // memory cues and loops; EndMs turns a hot cue into a hot loop and a loop is a memory loop.
+    public sealed class SyncCue
+    {
+        public string Id { get; set; }
+        public string Kind { get; set; }
+        public string Slot { get; set; }
+        public int PositionMs { get; set; }
+        public int? EndMs { get; set; }
+        public string Label { get; set; }
+        public string Color { get; set; }
+    }
+
+    public static class SyncUnappliedReasons
+    {
+        public const string ManualCueConflict = "manual_cue_conflict";
+        public const string MemoryCueLimit = "memory_cue_limit";
+        public const string OutsideTrack = "outside_track";
+    }
+
+    public sealed class SyncUnappliedCue
+    {
+        public string Id { get; set; }
+        public string Kind { get; set; }
+        public string Slot { get; set; }
+        public int PositionMs { get; set; }
+        public string Reason { get; set; }
+    }
+
+    public sealed class SyncCueWrite
+    {
+        public Cue Cue { get; set; }
+        public SyncCue Spec { get; set; }
+        public bool Insert { get; set; }
+    }
+
+    // Read-only result of PlanSyncCues: what ApplySyncCues would do, plus what it cannot.
+    public sealed class SyncCuePlan
+    {
+        public IList<SyncCueWrite> Writes { get; } = new List<SyncCueWrite>();
+        public IList<Cue> Deletes { get; } = new List<Cue>();
+        // Sync-written cues already correct: kept as-is and exempt from the stale sweep.
+        public IList<Cue> Kept { get; } = new List<Cue>();
+        public IList<SyncUnappliedCue> Unapplied { get; } = new List<SyncUnappliedCue>();
+        public bool Changed => Writes.Count != 0 || Deletes.Count != 0;
+    }
 }
