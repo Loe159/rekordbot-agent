@@ -46,11 +46,12 @@ namespace CueGen.Sync
                 var summary = new SyncApplyService(client, store, journal,
                     c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
                     mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
-                heartbeat?.Send(summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning
-                    ? SyncHeartbeatState.WaitingRekordbox : SyncHeartbeatState.Idle,
-                    summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning
-                        ? SyncHeartbeat.WaitingForRekordbox
-                        : null);
+                if (summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning)
+                    heartbeat?.Send(SyncHeartbeatState.WaitingRekordbox, SyncHeartbeat.WaitingForRekordbox);
+                else if (summary.Deferred)
+                    heartbeat?.Send(SyncHeartbeatState.Error, SyncHeartbeat.DeferredMessage(summary.DeferralReason));
+                else
+                    heartbeat?.Send(SyncHeartbeatState.Idle);
                 return Report(summary);
             }
             catch (Exception)

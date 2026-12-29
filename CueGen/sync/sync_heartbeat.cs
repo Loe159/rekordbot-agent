@@ -18,7 +18,19 @@ namespace CueGen.Sync
 
         // Fixed, path-free and secret-free messages (contract: 1-1000 characters).
         internal const string WaitingForRekordbox = "Deferred: Rekordbox is open, waiting for it to close";
+        internal const string RekordboxCheckFailed = "Deferred: Rekordbox status could not be checked";
+        internal const string SidecarFiles = "Deferred: Rekordbox sidecar files are present";
+        internal const string DatabaseUnavailable = "Deferred: the Rekordbox database is unavailable";
         internal const string Failed = "Sync run failed";
+
+        // A fixed message per deferral reason; an unknown reason stays generic.
+        internal static string DeferredMessage(string reason)
+        {
+            if (reason == SyncDeferral.RekordboxCheckFailed) return RekordboxCheckFailed;
+            if (reason == SyncDeferral.SidecarFiles) return SidecarFiles;
+            if (reason == SyncDeferral.DatabaseUnavailable) return DatabaseUnavailable;
+            return "Sync run deferred";
+        }
 
         private readonly SyncClient client;
         private readonly TimeSpan interval;

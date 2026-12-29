@@ -474,6 +474,25 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void DatabaseUnavailableDeferralReportsErrorPresence()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            changes = _ => Page("c1", Change("x", RA));
+            using (var other = Open())
+            {
+                other.Execute("BEGIN EXCLUSIVE");
+                var deferred = SyncApply.Run(config, options, 1, null, new HttpClient(http), () => false);
+                other.Execute("ROLLBACK");
+                Assert.That(deferred.Summary.Deferred, Is.True);
+                Assert.That(deferred.Summary.DeferralReason, Is.EqualTo("database_unavailable"));
+            }
+            Assert.That(heartbeats.Select(h => (string)h["state"]), Is.EqualTo(new[] { "syncing", "error" }),
+                "a stalled run reports an error, not idle");
+            Assert.That((string)heartbeats.Last()["message"], Is.Not.Null.And.Not.Empty);
+            Assert.That((string)heartbeats.Last()["message"], Does.Not.Contain(dir));
+        }
+
+        [Test]
         public void AFailingRunStillReportsErrorPresence()
         {
             var options = SyncClientTests.Options().WithStatePath(statePath);
