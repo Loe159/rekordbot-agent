@@ -111,6 +111,7 @@ in
         assert requests(manual) == [
             'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"syncing"}',
             f"GET /api/v1/sync/changes Bearer {TOKEN}",
+            f"GET /api/v1/sync/retries Bearer {TOKEN}",
             'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"idle"}',
         ], requests(manual)
         assert database(manual) == before
@@ -136,7 +137,8 @@ in
 
     with subtest("one run at a time, token never exposed"):
         # The deferred track is still queued in the state: start afresh.
-        manual.succeed("rm -r /home/dj/.local/share/rekordbot-agent", "rm /var/lib/fake/pending", "echo 15 > /var/lib/fake/delay")
+        # Four delayed requests must fit in the 60 s wait below.
+        manual.succeed("rm -r /home/dj/.local/share/rekordbot-agent", "rm /var/lib/fake/pending", "echo 10 > /var/lib/fake/delay")
         count = len(requests(manual))
         manual.succeed(as_user("systemctl --user start --no-block rekordbot-sync"))
         manual.wait_until_succeeds(f"test $(wc -l < /var/lib/fake/requests) -gt {count}")
@@ -147,8 +149,8 @@ in
         for path in ["cmdline", "environ"]:
             manual.fail(f"cat /proc/$(pgrep -f '[C]ueGen.Console.dll')/{path} | tr '\\0' '\\n' | grep -F {TOKEN}")
         manual.wait_until_succeeds(as_user("test $(systemctl --user show -P ActiveState rekordbot-sync) = inactive"), timeout=60)
-        # Start heartbeat, change feed, end heartbeat.
-        assert len(requests(manual)) == count + 3
+        # Start heartbeat, change feed, retry list, end heartbeat.
+        assert len(requests(manual)) == count + 4
         manual.fail(as_user(f"systemctl --user cat rekordbot-sync | grep -F {TOKEN}"))
         manual.fail(as_user(f"systemctl --user show rekordbot-sync | grep -F {TOKEN}"))
         manual.succeed("journalctl --sync")

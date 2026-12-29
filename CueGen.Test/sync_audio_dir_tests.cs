@@ -38,6 +38,9 @@ namespace CueGen.Test
         private Func<HttpResponseMessage> manifest;
         private Func<string, long?> freeSpace;
         private readonly List<JObject> reports = new List<JObject>();
+        // The open retry of track x at revision RA, if any.
+        private long? retry;
+        private int claims;
 
         private string FilePath => Path.Combine(audioDir, FileName);
         private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
@@ -63,6 +66,8 @@ namespace CueGen.Test
             }
             cursor = 0;
             reports.Clear();
+            retry = null;
+            claims = 0;
             feed = new Dictionary<string, string> { ["x"] = RA };
             track = JObject.Parse("{schema_version:2,id:'x',isrc:'" + Isrc + "',metadata:{title:'Some Title',artist:'Some Artist'},audio:{sha256:'"
                 + AbcSha256 + "'},genres:['House'],hot_cues:[{slot:'A',position_ms:1000}],"
@@ -98,12 +103,24 @@ namespace CueGen.Test
             {
                 var id = route.Substring("/api/v1/sync/tracks/".Length);
                 return FakeHttpMessageHandler.Json(HttpStatusCode.OK,
-                    new JObject { ["revision"] = feed[id], ["track"] = track, ["audio"] = audioInfo }.ToString());
+                    new JObject { ["revision"] = feed.TryGetValue(id, out var revision) ? revision : RA, ["track"] = track, ["audio"] = audioInfo }.ToString());
             }
             if (route == "/api/v1/sync/results")
             {
                 reports.Add(JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult()));
+                if ((long?)reports.Last()["retry_id"] == retry)
+                    retry = null;
                 return FakeHttpMessageHandler.Json(HttpStatusCode.Created, "{}");
+            }
+            if (route == "/api/v1/sync/retries")
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, new JObject
+                {
+                    ["retries"] = retry == null ? new JArray() : new JArray(new JObject { ["id"] = retry, ["track_id"] = "x", ["revision"] = RA, ["state"] = "queued" })
+                }.ToString());
+            if (route == "/api/v1/sync/retries/" + retry + "/claim")
+            {
+                claims++;
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{}");
             }
             if (route == "/api/v1/audio/" + AbcSha256 + "/manifest")
                 return manifest();
@@ -122,7 +139,11 @@ namespace CueGen.Test
             var applier = new SyncTrackApplier(new WorkflowImportService(config), guard, store);
             using var journal = new SyncJournal(statePath, path, serverUrl, config.DryRun);
             return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal,
-                c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: store?.Directory).Run();
+                (c, beforeFetch) => applier.Apply(c, () =>
+                {
+                    beforeFetch();
+                    return client.GetTrack(c.TrackId, c.Revision);
+                }), audioDir: store?.Directory).Run();
         }
 
         private string XmlPath => Path.Combine(audioDir, SyncImportXml.FileName);
@@ -200,6 +221,33 @@ namespace CueGen.Test
             Assert.That(report.Summary.Unacknowledged, Is.Zero);
             Assert.That(report.ImportXmlPath, Is.Null);
             Assert.That(Directory.GetFiles(audioDir), Is.EqualTo(new[] { FilePath }), "no temporary file is left");
+        }
+
+        [Test]
+        public void ARetriedDownloadStaysOpenUntilTheFileIsReady()
+        {
+            feed.Clear();
+            retry = 7;
+            var works = audio;
+            audio = _ => FakeHttpMessageHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+            var unfinished = Run();
+            Assert.That(unfinished.Retry, Is.EqualTo(1));
+            Assert.That(unfinished.Pending, Is.EqualTo(1));
+            Assert.That(reports, Is.Empty);
+            Assert.That(retry, Is.EqualTo(7));
+
+            audio = works;
+            var ready = Run();
+            Assert.That(ready.ReadyToImport, Is.EqualTo(1));
+            Assert.That(ready.Pending, Is.Zero);
+            Assert.That((long)reports.Single()["retry_id"], Is.EqualTo(7));
+            Assert.That(claims, Is.EqualTo(2));
+
+            // The report closed the retry; the journal alone applies the track after its manual import.
+            Import(FilePath, Isrc);
+            Assert.That(Outcome(Run()).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(HasHouse(), Is.True);
+            Assert.That(claims, Is.EqualTo(2));
         }
 
         // What Rekordbox does when the user drops the file in it.

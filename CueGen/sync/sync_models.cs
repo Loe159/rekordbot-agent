@@ -66,6 +66,22 @@ namespace CueGen.Sync
         [JsonProperty("revision")] public string Revision { get; set; }
         [JsonProperty("status")] public SyncResultStatus Status { get; set; }
         [JsonProperty("reason", NullValueHandling = NullValueHandling.Ignore)] public string Reason { get; set; }
+        // The owner's retry request this result answers; absent for a change from the feed.
+        [JsonProperty("retry_id", NullValueHandling = NullValueHandling.Ignore)] public long? RetryId { get; set; }
+    }
+
+    /// <summary>The owner's request to process an already reported revision again.</summary>
+    public sealed class SyncRetry
+    {
+        [JsonProperty("id")] public long Id { get; set; }
+        [JsonProperty("track_id")] public string TrackId { get; set; }
+        [JsonProperty("revision")] public string Revision { get; set; }
+        [JsonProperty("state")] public string State { get; set; }
+    }
+
+    public sealed class SyncRetriesPage
+    {
+        [JsonProperty("retries")] public List<SyncRetry> Retries { get; set; } = new List<SyncRetry>();
     }
 
     public sealed class SyncResultRecord

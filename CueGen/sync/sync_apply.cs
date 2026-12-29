@@ -44,7 +44,11 @@ namespace CueGen.Sync
             {
                 heartbeat?.Send(SyncHeartbeatState.Syncing);
                 var summary = new SyncApplyService(client, store, journal,
-                    c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
+                    (c, beforeFetch) => applier.Apply(c, () =>
+                    {
+                        beforeFetch();
+                        return client.GetTrack(c.TrackId, c.Revision);
+                    }), audioDir: audio?.Directory,
                     mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
                 if (summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning)
                     heartbeat?.Send(SyncHeartbeatState.WaitingRekordbox, SyncHeartbeat.WaitingForRekordbox);

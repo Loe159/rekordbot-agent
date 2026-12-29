@@ -248,6 +248,53 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void OperationIdOnlyChangesForARetry()
+        {
+            var revision = new string('a', 40);
+            var plain = SyncClient.OperationId("a1", revision, SyncResultStatus.Failed, "no file");
+            var seventh = SyncClient.OperationId("a1", revision, SyncResultStatus.Failed, "no file", 7);
+            var eighth = SyncClient.OperationId("a1", revision, SyncResultStatus.Failed, "no file", 8);
+
+            Assert.That(plain, Is.EqualTo("op_1430ee199c31544ed9508b93676c07bb390b0c11"), "journals written before retries existed must replay");
+            Assert.That(new[] { plain, seventh, eighth }, Is.Unique);
+            Assert.That(seventh, Does.Match("^op_[0-9a-f]{40}$"));
+        }
+
+        [Test]
+        public void RetriesAreListedClaimedAndReported()
+        {
+            var handler = new FakeHttpMessageHandler()
+                .EnqueueJson(HttpStatusCode.OK, "{\"retries\":[{\"id\":7,\"track_id\":\"a1\",\"revision\":\"" + Revision + "\",\"state\":\"queued\",\"future\":1}]}")
+                .EnqueueJson(HttpStatusCode.OK, "{}")
+                .EnqueueError(HttpStatusCode.Conflict, "retry_claimed")
+                .EnqueueJson(HttpStatusCode.Created, "{}");
+            var client = Client(handler);
+
+            var retry = client.GetRetries(6, 50).Retries.Single();
+            Assert.That((retry.Id, retry.TrackId, retry.Revision, retry.State), Is.EqualTo((7L, "a1", Revision, "queued")));
+            client.ClaimRetry(7);
+            Assert.That(Assert.Throws<SyncApiException>(() => client.ClaimRetry(7)).Code, Is.EqualTo("retry_claimed"));
+            client.ReportResult(new SyncResultRequest { OperationId = "op_12345678", TrackId = "a1", Revision = Revision, Status = SyncResultStatus.Applied, RetryId = 7 });
+
+            Assert.That(handler.Requests.Select(r => r.Method + " " + r.Uri.PathAndQuery), Is.EqualTo(new[]
+            {
+                "GET /api/v1/sync/retries?after=6&limit=50",
+                "POST /api/v1/sync/retries/7/claim",
+                "POST /api/v1/sync/retries/7/claim",
+                "POST /api/v1/sync/results"
+            }));
+            Assert.That(handler.Requests.Select(r => r.Authorization), Is.All.EqualTo("Bearer " + Token));
+            Assert.That(handler.Requests[3].Body, Does.EndWith(",\"retry_id\":7}"));
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => client.GetRetries(0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => client.GetRetries(limit: 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => client.ClaimRetry(0));
+            Assert.Throws<ArgumentException>(() => client.ReportResult(new SyncResultRequest
+            { OperationId = "op_12345678", TrackId = "a1", Revision = Revision, Status = SyncResultStatus.Applied, RetryId = 0 }));
+            Assert.That(handler.Requests, Has.Count.EqualTo(4));
+        }
+
+        [Test]
         public void HeartbeatPostsTheStateAndOnlyTheContractFields()
         {
             var handler = new FakeHttpMessageHandler { Fallback = _ => FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"agent\":{}}") };

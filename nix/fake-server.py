@@ -37,6 +37,8 @@ class Handler(BaseHTTPRequestHandler):
             body = {"changes": changes, "since": None, "until": "u", "has_more": False, "next_cursor": "c1"}
         elif path == "/api/v1/sync/tracks/x":
             body = TRACK
+        elif path == "/api/v1/sync/retries":
+            body = {"retries": []}
         elif path == "/api/v1/sync/heartbeat":
             body = {"agent": {"online": True}}
         elif path == "/api/v1/sync/results":

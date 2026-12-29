@@ -106,6 +106,7 @@ namespace CueGen.Sync
         private static bool Valid(SyncResultRequest result) =>
             !string.IsNullOrEmpty(result.OperationId) && !string.IsNullOrEmpty(result.TrackId) && !string.IsNullOrEmpty(result.Revision)
             && Enum.IsDefined(typeof(SyncResultStatus), result.Status)
+            && (result.RetryId == null || result.RetryId > 0)
             && (result.Status == SyncResultStatus.Applied || !string.IsNullOrEmpty(result.Reason));
 
         private static string Scope(string value)
