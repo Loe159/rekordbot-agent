@@ -52,6 +52,7 @@ namespace CueGen.Console
                 System.Console.OutputEncoding = Encoding.UTF8;
                 var program = new Program();
                 var showHelp = false;
+                var showVersion = false;
                 var colors = "";
                 var logPath = "";
                 var logLevel = LogLevel.Warn;
@@ -77,6 +78,7 @@ namespace CueGen.Console
                     var options = new OptionSet
                     {
                         { "h|help", "Show this message and exit", v => showHelp = v != null },
+                        { "version", "Print the version and source commit, then exit", v => showVersion = v != null },
                         { "dryrun", "Do not alter Rekordbox database, only perform a test run", v => program.Config.DryRun = v != null },
                         { "deactivate-generated-loops", "Disable automatic activation of RekordBot loops without moving cues", v => program.DeactivateGeneratedLoops = v != null },
                         { "rekordbox-report", "Print a read-only schema compatibility report for the database and exit (exit code 2 if not write compatible)", v => program.RekordboxReport = v != null },
@@ -138,6 +140,12 @@ namespace CueGen.Console
                     if (showHelp)
                     {
                         ShowHelp(options);
+                        return 0;
+                    }
+
+                    if (showVersion)
+                    {
+                        System.Console.WriteLine(typeof(Generator).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion);
                         return 0;
                     }
 

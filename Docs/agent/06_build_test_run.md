@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 363 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 364 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -159,9 +159,55 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
 - `--rekordbox-report` and `--sync --dryrun` leave a cleanly closed database and its directory untouched: they open it as an immutable SQLite file, which creates no `-wal`/`-shm`. When a sidecar already exists they use a normal read-only open instead, so the rows in the `-wal` are read.
 - State: the cursor file (`--sync-state`) plus a journal next to it, `<state>.<hash>.journal.json`, scoped to the database path and server URL.
 
+## Nix package and sync service
+
+x86_64-linux only. The build is offline: NuGet packages come from `nix/deps.json`, and the test suite runs inside it.
+
+- `nix build .#default`: the package. `nix flake check -L`: the package, the module evaluation tests and the service in NixOS VMs (needs `/dev/kvm`). The VMs use a loopback server and a junk file as database.
+- `rekordbot-agent`: the CLI as is. `rekordbot-agent --version` prints the version and the commit it was built from.
+- `rekordbot-sync` (also `nix run .`): `rekordbot-agent --sync` configured by the variables below. Its arguments come last, so they win over the variables.
+
+| Variable | Effect |
+|---|---|
+| `REKORDBOT_SERVER_URL` | server URL |
+| `REKORDBOT_AGENT_TOKEN_FILE` | file holding the token (`--agent-token-file`), read by the CLI only |
+| `REKORDBOT_SYNC_DB` | database (`--db`) |
+| `REKORDBOT_SYNC_STATE` | state file, default `${XDG_DATA_HOME:-~/.local/share}/rekordbot-agent/sync-state.json` |
+| `REKORDBOT_PATH_MAP` | Wine path mappings |
+
+`REKORDBOT_AGENT_TOKEN_FILE` and `REKORDBOT_SYNC_DB` exist only in `rekordbot-sync`. It ignores `REKORDBOT_DATABASE_PATH` and `REKORDBOT_FILE_GLOB`, which select the hot-cue workflow that `--sync` refuses.
+
+After any NuGet change, regenerate the lock from the repository root and commit it:
+
+```sh
+nix build .#default.fetch-deps -o /tmp/fetch-deps && /tmp/fetch-deps "$PWD/nix/deps.json"
+```
+
+The flake exports `nixosModules.default`, a systemd user service and timer. Both are off by default:
+
+```nix
+services.rekordbot-sync = {
+  enable = true;                                # service only, started by hand
+  user = "dj";                                  # the only account that runs it
+  serverUrl = "https://rekordbot.example";
+  tokenFile = "/home/dj/.config/rekordbot/token"; # mode 0600, outside the Nix store
+  database = "/home/dj/copy/master.db";         # start with a copy
+  pathMaps = [ "Z:=/" ];
+  # extraArgs = [ "--sync-retain=10" ];
+  # timer.enable = true;                        # then every timer.interval (15min) after the last run
+};
+```
+
+- Run once: `systemctl --user start rekordbot-sync`. Read the result: `journalctl --user -u rekordbot-sync`.
+- Exit code 3 (work left for the next run) counts as success for systemd: look for `deferred_reason` in the journal. Exit code 1 marks the unit as failed; the timer still tries again.
+- systemd runs one instance of the service at a time. A manual run during a service run on the same state file is refused by the sync lock, with exit code 1.
+- The timer runs only while the user's systemd manager does, which means during a session unless lingering is enabled.
+
 ## CI and generated outputs
 
 - AppVeyor: `appveyor.yml`.
 - Qodana: `qodana.yaml`.
 - Coverage: `coverage*.xml`, ignored by `.gitignore`.
 - Build output: `**/bin/`, `**/obj/`, `Release/`, package files, and publish folders.
+
+CI does not run `nix flake check -L` yet: run it before pushing. It fails when `nix/deps.json` no longer matches the projects.
