@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 280 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 304 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -135,7 +135,13 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
 ```
 
 - `--sync` without `--dryrun` requires an explicit `--db`. The dry run adds a `planned` array (`would-apply`, `would-skip`, `would-fail`, `would-defer`) and opens the database read-only; it writes no journal, cursor, backup, or result.
-- Scope: tracks already in Rekordbox, matched by normalized ISRC or else a unique title+artist, whose local audio sha256 equals the server's `audio.sha256`. Managed fields: genres from the taxonomy (My Tags; the Genre column only with `--write-genre`, unverified on Rekordbox 7) and phrase-verified Hot Cues. Tracks are never added, deleted, or downloaded; playlists are not synced.
+- Scope: tracks already in Rekordbox, matched by normalized ISRC or else a unique title+artist, whose local audio sha256 equals the server's `audio.sha256`. Managed fields: genres from the taxonomy (My Tags; the Genre column only with `--write-genre`, unverified on Rekordbox 7) and phrase-verified Hot Cues. Tracks are never added to or deleted from Rekordbox; playlists are not synced.
+- `--audio-dir=<folder>` (off by default, only with `--sync`, no environment variable) downloads the audio of validated tracks with no match at all in Rekordbox. An ambiguous match or different local audio is still `skipped`, not downloaded.
+  - Files are named `Artist - Title [first 12 hex of sha256].ext`, checked by size and sha256 before the final name appears, resumed from their `.part` after an interruption, and never overwrite a different file. A download needs its size plus 64 MiB free.
+  - Then import the file in Rekordbox by hand and close Rekordbox: the next run with the same option applies genres and cues, even without a new server revision. An import without tags is recognised by its path, so keep `--path-map` correct (for example `Z:=/` under Wine) and leave the file in the folder.
+  - JSON: `ready_to_import` counts the files waiting for you (reported to the server as `skipped`, exit code 0). `retry` counts downloads to try again (disk space, conflict, network, server; local only, exit code 3). `audio_path` gives the file; the dry run says `would-download` and requests no audio.
+  - Turning the option on, off, or to another folder re-reads the whole feed once, so tracks skipped before are reconsidered.
+  - Limits: if Rekordbox writes tags into the file, its sha256 changes and sync refuses it. Each waiting track costs one track request and one repeated report per run.
 - Before the first change of a run, `master.db` is copied to `master.db.sync-backup.<timestamp>.<guid>.db`, verified by size and sha256; only the newest `--sync-retain` (default 5, minimum 1) such backups of that database are kept. A run with nothing to change makes no backup.
 - Each track is written in its own transaction. Outcomes per track: `applied` (changed or already matching), `skipped` (nothing representable, no unique local match, audio mismatch, deletion), `failed` (invalid track, preflight rejected, constraint violation). Results are reported with a deterministic `operation_id`.
 - Exit codes: 0 when nothing is left, 3 when work is left for the next run (Rekordbox running, `-wal`/`-shm`/`-journal` sidecars, busy database, or unacknowledged reports), 1 on error (bad options, server error, unreadable database). The JSON summary on stdout never contains the token.

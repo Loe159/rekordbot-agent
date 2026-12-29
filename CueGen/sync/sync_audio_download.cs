@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace CueGen.Sync
@@ -17,11 +18,16 @@ namespace CueGen.Sync
     public sealed partial class SyncClient
     {
         private const int MaxDownloadAttempts = 2;
+        internal const long DiskSpaceMargin = 64L * 1024 * 1024;
+
+        // Free bytes on the volume of a directory, or null when unknown. Replaced in tests.
+        internal Func<string, long?> FreeSpace { get; set; } = AvailableFreeSpace;
 
         /// <summary>
         /// Downloads the audio file described by <paramref name="manifest"/> to <paramref name="destinationPath"/>.
         /// Bytes go to "<destination>.part" first (resumed with Range/If-Range when present) and the file is moved
-        /// into place only after its size and sha256 match the manifest. A corrupt file is never left at the destination.
+        /// into place only after its size and sha256 match the manifest. A corrupt file is never left at the destination,
+        /// and an existing file with other content is never replaced (<see cref="AudioDestinationConflictException"/>).
         /// </summary>
         public AudioDownloadOutcome DownloadAudio(AudioManifest manifest, string expectedSha256, string destinationPath)
         {
@@ -43,12 +49,20 @@ namespace CueGen.Sync
 
             if (IsVerified(destinationPath, manifest))
                 return AudioDownloadOutcome.AlreadyPresent;
+            if (File.Exists(destinationPath) || Directory.Exists(destinationPath))
+                throw new AudioDestinationConflictException(destinationPath);
 
             var directory = Path.GetDirectoryName(Path.GetFullPath(destinationPath));
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
             var partPath = destinationPath + ".part";
+            if (IsVerified(partPath, manifest))
+            {
+                // Interrupted between the last byte and the move: nothing left to download.
+                Promote(partPath, destinationPath);
+                return AudioDownloadOutcome.Resumed;
+            }
             for (var attempt = 0; attempt < MaxDownloadAttempts; attempt++)
             {
                 if (attempt > 0 && File.Exists(partPath))
@@ -78,6 +92,11 @@ namespace CueGen.Sync
                 File.Delete(partPath);
                 existing = 0;
             }
+
+            var required = manifest.SizeBytes - existing + DiskSpaceMargin;
+            var available = FreeSpace(Path.GetDirectoryName(Path.GetFullPath(partPath)));
+            if (available < required)
+                throw new InsufficientDiskSpaceException(required, available.Value);
 
             using var response = SendAudioRequest(url, manifest.Sha256, existing);
             if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && existing > 0)
@@ -144,6 +163,8 @@ namespace CueGen.Sync
                 target.Write(buffer, 0, read);
                 limit -= read;
             }
+            // On disk before the move: a power cut must not leave an empty file under the final name.
+            target.Flush(true);
         }
 
         private static bool IsVerified(string path, AudioManifest manifest)
@@ -157,10 +178,28 @@ namespace CueGen.Sync
 
         private static void Promote(string partPath, string destinationPath)
         {
-            if (File.Exists(destinationPath))
-                File.Replace(partPath, destinationPath, null);
-            else
+            try
+            {
                 File.Move(partPath, destinationPath);
+            }
+            catch (IOException) when (File.Exists(destinationPath) || Directory.Exists(destinationPath))
+            {
+                throw new AudioDestinationConflictException(destinationPath);
+            }
+        }
+
+        private static long? AvailableFreeSpace(string directory)
+        {
+            try
+            {
+                var volume = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? Path.GetPathRoot(directory) : directory;
+                return new DriveInfo(volume).AvailableFreeSpace;
+            }
+            catch (Exception e) when (e is ArgumentException || e is IOException || e is UnauthorizedAccessException)
+            {
+                // Network shares have no drive to ask; a full disk still fails the write and keeps the part.
+                return null;
+            }
         }
     }
 }

@@ -220,6 +220,44 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void AudioDirDownloadsAMissingTrackForImport()
+        {
+            server.Isrc = "USZZZ7654321"; // not in the database
+            var before = File.ReadAllBytes(path);
+            var audioDir = Path.Combine(dir, "new audio");
+            var file = Path.Combine(audioDir, "x [ba7816bf8f01].mp3");
+
+            var planned = Sync(0, "--dryrun", "--audio-dir=" + audioDir);
+            Assert.That((string)planned["planned"].Single()["outcome"], Is.EqualTo("would-download"));
+            Assert.That((string)planned["planned"][0]["audio_path"], Is.EqualTo(file));
+            Assert.That(Directory.Exists(audioDir), Is.False);
+
+            server.AudioFails = true;
+            var retry = Sync(3, "--audio-dir=" + audioDir);
+            Assert.That((int)retry["retry"], Is.EqualTo(1));
+            Assert.That((int)retry["skipped"], Is.Zero);
+            Assert.That((string)retry["results"].Single()["status"], Is.EqualTo("retry"));
+            Assert.That(server.Reports, Is.Empty);
+
+            server.AudioFails = false;
+            var ready = Sync(0, "--audio-dir=" + audioDir);
+            Assert.That((int)ready["ready_to_import"], Is.EqualTo(1));
+            Assert.That((int)ready["pending"], Is.Zero);
+            Assert.That((string)ready["results"].Single()["audio_path"], Is.EqualTo(file));
+            Assert.That(File.ReadAllText(file), Is.EqualTo("abc"));
+            Assert.That(server.Reports.Single(), Does.Contain(SyncReasons.AudioReady));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void AudioDirNeedsSyncAndAFolder()
+        {
+            Assert.That(Run("--audio-dir=" + Path.Combine(dir, "a")).ExitCode, Is.EqualTo(1));
+            Assert.That(Run("--sync", "--audio-dir= ").ExitCode, Is.EqualTo(1));
+            Assert.That(server.Reports, Is.Empty);
+        }
+
+        [Test]
         public void ExistingWalDefersWithItsCauseAndIsKept()
         {
             var before = File.ReadAllBytes(path);
@@ -308,6 +346,8 @@ namespace CueGen.Test
             private readonly List<string> reports = new List<string>();
 
             public string Url { get; }
+            public string Isrc { get; set; } = "USABC1234567";
+            public bool AudioFails { get; set; }
             public string[] Reports { get { lock (reports) return reports.ToArray(); } }
 
             public FakeServer()
@@ -336,7 +376,7 @@ namespace CueGen.Test
                         return;
                     }
                     var (status, json) = Respond(context.Request);
-                    var body = Encoding.UTF8.GetBytes(json.ToString());
+                    var body = Encoding.UTF8.GetBytes(json?.ToString() ?? "abc");
                     context.Response.StatusCode = status;
                     context.Response.ContentType = "application/json";
                     context.Response.OutputStream.Write(body, 0, body.Length);
@@ -360,13 +400,17 @@ namespace CueGen.Test
                             revision = Revision,
                             track = new
                             {
-                                schema_version = 2, id = "x", isrc = "USABC1234567", audio = new { sha256 = AbcSha256 },
+                                schema_version = 2, id = "x", isrc = Isrc, audio = new { sha256 = AbcSha256 },
                                 genres = new[] { "House" },
                                 hot_cues = new[] { new { slot = "A", position_ms = 1000 } },
                                 phrases = new[] { new { id = "p1", type = "intro", start_ms = 1000, end_ms = 9000 } }
                             },
                             audio = new { sha256 = AbcSha256, size_bytes = 3, content_type = "audio/mpeg", available = true }
                         }));
+                    case "GET /api/v1/audio/" + AbcSha256 + "/manifest":
+                        return (200, JObject.FromObject(new { sha256 = AbcSha256, size_bytes = 3, content_type = "audio/mpeg", url = "/api/v1/audio/" + AbcSha256 }));
+                    case "GET /api/v1/audio/" + AbcSha256 when !AudioFails:
+                        return (200, null); // the audio bytes
                     case "POST /api/v1/sync/results":
                         using (var reader = new StreamReader(request.InputStream, Encoding.UTF8))
                         {

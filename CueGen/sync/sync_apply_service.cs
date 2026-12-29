@@ -25,7 +25,10 @@ namespace CueGen.Sync
         public List<SyncPlannedChange> Processed { get; } = new List<SyncPlannedChange>();
         public bool Deferred { get; set; }
         public string DeferralReason { get; set; }
+        // Work left for the next run, without the tracks that only wait for a manual import.
         public int Pending { get; set; }
+        public int ReadyToImport { get; set; }
+        public int Retry { get; set; }
         public int Unacknowledged { get; set; }
     }
 
@@ -46,17 +49,19 @@ namespace CueGen.Sync
         private readonly SyncJournal journal;
         private readonly Func<SyncChange, SyncTrackOutcome> apply;
         private readonly int pageSize;
+        private readonly string audioDir;
         // Results the server could not match; retired only once the feed proves them obsolete.
         private readonly HashSet<SyncResultRequest> missingTargets = new HashSet<SyncResultRequest>();
 
         public SyncApplyService(SyncClient client, SyncStateStore store, SyncJournal journal,
-            Func<SyncChange, SyncTrackOutcome> apply, int pageSize = 100)
+            Func<SyncChange, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.store = store ?? throw new ArgumentNullException(nameof(store));
             this.journal = journal ?? throw new ArgumentNullException(nameof(journal));
             this.apply = apply ?? throw new ArgumentNullException(nameof(apply));
             this.pageSize = pageSize;
+            this.audioDir = audioDir;
         }
 
         public SyncRunSummary Run()
@@ -66,7 +71,7 @@ namespace CueGen.Sync
             Flush();
 
             var stored = store.LoadCursor();
-            var snapshot = stored == null || stored != state.Cursor;
+            var snapshot = stored == null || stored != state.Cursor || state.AudioDir != audioDir;
             var pass = new SyncChangeFeed(client, store, pageSize).Run(new SyncChangeCollector(), persistCursor: false, fromSnapshot: snapshot);
             snapshot |= pass.Restarted;
             summary.Snapshot = snapshot;
@@ -92,6 +97,7 @@ namespace CueGen.Sync
                 }
             }
             state.Cursor = pass.NextCursor;
+            state.AudioDir = audioDir;
             journal.Save();
             if (!journal.DryRun)
                 store.SaveCursor(pass.NextCursor);
@@ -120,23 +126,31 @@ namespace CueGen.Sync
                     Log.Warn("Database writes deferred ({0}); the remaining tracks stay pending for the next run", outcome.DeferralReason);
                     break;
                 }
-                if (journal.DryRun)
+                if (outcome.Audio == SyncAudioState.Ready)
+                    summary.ReadyToImport++;
+                if (outcome.Audio == SyncAudioState.Retry)
+                    summary.Retry++;
+                if (journal.DryRun || outcome.Audio == SyncAudioState.Retry)
                     continue;
 
-                state.Pending.Remove(change);
-                state.Results.Add(new SyncResultRequest
-                {
-                    OperationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason),
-                    TrackId = change.TrackId,
-                    Revision = change.Revision,
-                    Status = outcome.Status,
-                    Reason = outcome.Reason
-                });
+                // A ready track stays pending: the run after its manual import applies it without a new revision.
+                if (outcome.Audio != SyncAudioState.Ready)
+                    state.Pending.Remove(change);
+                var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason);
+                if (state.Results.All(r => r.OperationId != operationId))
+                    state.Results.Add(new SyncResultRequest
+                    {
+                        OperationId = operationId,
+                        TrackId = change.TrackId,
+                        Revision = change.Revision,
+                        Status = outcome.Status,
+                        Reason = outcome.Reason
+                    });
                 journal.Save();
                 Flush();
             }
 
-            summary.Pending = state.Pending.Count;
+            summary.Pending = state.Pending.Count - summary.ReadyToImport;
             summary.Unacknowledged = state.Results.Count;
             return summary;
         }

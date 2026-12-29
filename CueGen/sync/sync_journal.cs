@@ -16,6 +16,9 @@ namespace CueGen.Sync
         // The cursor this journal last saved to the sync state. Any other stored cursor means the
         // state advanced for another database (or crashed in between), so the run starts from a snapshot.
         [JsonProperty("cursor")] public string Cursor { get; set; }
+        // The --audio-dir this cursor was consumed with. Another value restarts from a snapshot, so tracks
+        // skipped without the option are reconsidered.
+        [JsonProperty("audio_dir", NullValueHandling = NullValueHandling.Ignore)] public string AudioDir { get; set; }
         [JsonProperty("pending")] public List<SyncChange> Pending { get; set; } = new List<SyncChange>();
         [JsonProperty("results")] public List<SyncResultRequest> Results { get; set; } = new List<SyncResultRequest>();
     }

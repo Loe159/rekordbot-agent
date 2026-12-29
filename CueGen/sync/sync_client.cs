@@ -159,9 +159,11 @@ namespace CueGen.Sync
                 throw new ArgumentException("track_id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", parameterName);
         }
 
+        internal static bool IsSha256(string value) => value != null && Sha256Pattern.IsMatch(value);
+
         private static void RequireSha256(string sha256, string parameterName)
         {
-            if (sha256 == null || !Sha256Pattern.IsMatch(sha256))
+            if (!IsSha256(sha256))
                 throw new ArgumentException("sha256 must be 64 lowercase hex characters", parameterName);
         }
 

@@ -83,6 +83,16 @@ namespace CueGen.Workflow
             return content;
         }
 
+        /// <summary>Returns the contents whose mapped path is the local file <paramref name="file"/>.</summary>
+        internal List<Content> FindByFile(string file, IEnumerable<Content> contents, string databasePath)
+        {
+            var databaseDirectory = Path.GetDirectoryName(Path.GetFullPath(databasePath));
+            var target = Path.GetFullPath(file);
+            return contents
+                .Where(content => string.Equals(NormalizePath(content.FolderPath, databaseDirectory), target, PathComparison))
+                .ToList();
+        }
+
         private string NormalizePath(string path, string baseDirectory)
         {
             if (string.IsNullOrWhiteSpace(path))
