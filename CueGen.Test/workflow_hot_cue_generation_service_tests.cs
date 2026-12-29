@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using NUnit.Framework;
 using SQLite;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -21,6 +22,7 @@ namespace CueGen.Test
                 TestContext.CurrentContext.TestDirectory,
                 "workflow-hot-cues-" + Guid.NewGuid().ToString("N") + ".db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
             using var database = OpenDatabase();
             database.CreateTable<Playlist>();
             database.CreateTable<SongPlaylist>();
@@ -374,6 +376,42 @@ namespace CueGen.Test
                 Assert.That(new RekordboxWorkflowRepository(db).IsContentCueConsistent(TargetContentId), Is.True);
             }
             Assert.That(new WorkflowLoopDeactivationService(CreateConfig()).Deactivate().Changes, Is.Empty);
+        }
+
+        [Test]
+        public void MissingUpdateCounterRefusesGenerationAndLoopDeactivation()
+        {
+            void AssertRefused(Func<bool, IEnumerable<string>> run)
+            {
+                var before = File.ReadAllBytes(databasePath);
+                foreach (var dryRun in new[] { true, false })
+                {
+                    Assert.That(run(dryRun), Has.Some.Contains("agentRegistry.localUpdateCount"));
+                    Assert.That(File.ReadAllBytes(databasePath), Is.EqualTo(before));
+                }
+            }
+
+            using (var db = OpenDatabase())
+                db.Execute("DROP TABLE agentRegistry");
+            AssertRefused(dryRun => CreateService(dryRun).Generate().Tracks.Single().Errors);
+
+            LocalUsnFixture.AddCounter(databasePath);
+            Assert.That(CreateService().Generate().Success, Is.True);
+            using (var db = OpenDatabase())
+            {
+                foreach (var loop in db.Table<Cue>().Where(c => c.BeatLoopSize != null).ToList())
+                {
+                    loop.ActiveLoop = 1;
+                    db.Update(loop);
+                }
+                db.Execute("DROP TABLE agentRegistry");
+            }
+            AssertRefused(dryRun =>
+            {
+                var config = CreateConfig();
+                config.DryRun = dryRun;
+                return new WorkflowLoopDeactivationService(config).Deactivate().Errors;
+            });
         }
 
         [Test]

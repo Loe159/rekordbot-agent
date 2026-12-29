@@ -21,6 +21,7 @@ namespace CueGen.Test
                 TestContext.CurrentContext.TestDirectory,
                 "workflow-genre-" + Guid.NewGuid().ToString("N") + ".db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
             using var database = OpenDatabase();
             database.CreateTable<Genre>();
             database.Execute("UPDATE djmdContent SET GenreID = NULL");
@@ -76,7 +77,7 @@ namespace CueGen.Test
             using var database = OpenDatabase();
             var house = database.Table<Genre>().Single(genre => genre.Name == "House");
             Assert.That(house.ID, Is.EqualTo("8"));
-            Assert.That(house.rb_local_usn, Is.EqualTo(41));
+            Assert.That(house.rb_local_usn, Is.EqualTo(LocalUsnFixture.Start + 1));
             Assert.That(house.UUID, Is.Not.Null.And.Not.Empty);
             Assert.That(database.Table<Genre>().Count(), Is.EqualTo(2));
             Assert.That(database.Table<Genre>().Any(genre => genre.Name == "Remix"), Is.False);

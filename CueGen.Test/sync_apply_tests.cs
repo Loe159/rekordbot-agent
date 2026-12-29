@@ -30,6 +30,7 @@ namespace CueGen.Test
             dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
             path = Path.Combine(dir, "master.db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), path);
+            LocalUsnFixture.AddCounter(path);
             audio = Path.Combine(dir, "audio.mp3");
             File.WriteAllText(audio, "abc");
             config = new Config { DatabasePath = path, UseSqlCipher = false };

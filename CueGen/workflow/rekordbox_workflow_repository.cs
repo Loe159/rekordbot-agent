@@ -9,6 +9,7 @@ namespace CueGen.Workflow
     public sealed class RekordboxWorkflowRepository
     {
         private readonly SQLiteConnection database;
+        private readonly LocalUsnAllocator usn;
         private readonly IList<MyTag> tags;
         private readonly IList<SongMyTag> relations;
         private readonly IList<Cue> cues;
@@ -17,23 +18,16 @@ namespace CueGen.Workflow
         private IList<SongPlaylist> playlistRelations;
         private IList<Genre> genres;
         private long nextTagId;
-        private long nextTagUsn;
-        private long nextRelationUsn;
-        private long nextContentUsn;
         private ulong nextCueId;
-        private long nextCueUsn;
-        private long nextContentCueUsn;
         private long nextPlaylistId;
-        private long nextPlaylistUsn;
-        private long nextPlaylistRelationUsn;
         private long nextGenreId;
-        private long nextGenreUsn;
 
         private const string WorkflowPlaylistUuidPrefix = "51facbf8-0bb1-4f78-";
 
         public RekordboxWorkflowRepository(SQLiteConnection database)
         {
             this.database = database ?? throw new ArgumentNullException(nameof(database));
+            usn = new LocalUsnAllocator(database);
             tags = database.Table<MyTag>().ToList();
             relations = database.Table<SongMyTag>().ToList();
             cues = database.Table<Cue>().ToList();
@@ -42,20 +36,9 @@ namespace CueGen.Workflow
                 .Select(tag => long.TryParse(tag.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0L)
                 .DefaultIfEmpty(0L)
                 .Max();
-            nextTagUsn = tags.Select(tag => tag.rb_local_usn ?? 0L).DefaultIfEmpty(0L).Max();
-            nextRelationUsn = relations.Select(relation => relation.rb_local_usn ?? 0L).DefaultIfEmpty(0L).Max();
-            nextContentUsn = database.Table<Content>()
-                .Select(content => content.rb_local_usn ?? 0L)
-                .DefaultIfEmpty(0L)
-                .Max();
             nextCueId = cues
                 .Select(cue => ulong.TryParse(cue.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0UL)
                 .DefaultIfEmpty(0UL)
-                .Max();
-            nextCueUsn = cues.Select(cue => cue.rb_local_usn ?? 0L).DefaultIfEmpty(0L).Max();
-            nextContentCueUsn = contentCues
-                .Select(contentCue => contentCue.rb_local_usn ?? 0L)
-                .DefaultIfEmpty(0L)
                 .Max();
         }
 
@@ -154,7 +137,8 @@ namespace CueGen.Workflow
                         continue;
                     }
 
-                    database.Delete(relation);
+                    if (database.Delete(relation) > 0)
+                        usn.Next();
                     playlistRelations.Remove(relation);
                     affectedPlaylists.Add(relation.PlaylistID);
                 }
@@ -179,7 +163,7 @@ namespace CueGen.Workflow
                         .Select(item => item.TrackNo ?? 0)
                         .DefaultIfEmpty(0)
                         .Max() + 1,
-                    rb_local_usn = ++nextPlaylistRelationUsn,
+                    rb_local_usn = usn.Next(),
                     created_at = now,
                     updated_at = now
                 };
@@ -232,7 +216,7 @@ namespace CueGen.Workflow
             foreach (var cue in active)
             {
                 cue.ActiveLoop = 0;
-                cue.rb_local_usn = ++nextCueUsn;
+                cue.rb_local_usn = usn.Next();
                 cue.updated_at = DateTime.UtcNow;
                 database.Update(cue);
             }
@@ -501,7 +485,7 @@ namespace CueGen.Workflow
                 ID = (++nextGenreId).ToString(CultureInfo.InvariantCulture),
                 Name = name,
                 UUID = Guid.NewGuid().ToString(),
-                rb_local_usn = ++nextGenreUsn,
+                rb_local_usn = usn.Next(),
                 created_at = now,
                 updated_at = now
             };
@@ -535,7 +519,7 @@ namespace CueGen.Workflow
                 return;
 
             content.updated_at = DateTime.UtcNow;
-            content.rb_local_usn = ++nextContentUsn;
+            content.rb_local_usn = usn.Next();
             database.Update(content);
         }
 
@@ -565,7 +549,8 @@ namespace CueGen.Workflow
                         continue;
                     }
 
-                    database.Delete(relation);
+                    if (database.Delete(relation) > 0)
+                        usn.Next();
                     relations.Remove(relation);
                 }
             }
@@ -584,7 +569,7 @@ namespace CueGen.Workflow
                     UUID = Guid.NewGuid().ToString(),
                     MyTagID = tag.ID,
                     ContentID = contentId,
-                    rb_local_usn = ++nextRelationUsn,
+                    rb_local_usn = usn.Next(),
                     created_at = now,
                     updated_at = now
                 };
@@ -609,7 +594,7 @@ namespace CueGen.Workflow
                 Attribute = attribute,
                 ParentId = parentId,
                 UUID = Guid.NewGuid().ToString(),
-                rb_local_usn = ++nextTagUsn,
+                rb_local_usn = usn.Next(),
                 created_at = now,
                 updated_at = now
             };
@@ -645,14 +630,6 @@ namespace CueGen.Workflow
                     out var id) ? id : 0L)
                 .DefaultIfEmpty(0L)
                 .Max();
-            nextPlaylistUsn = playlists
-                .Select(playlist => playlist.rb_local_usn ?? 0L)
-                .DefaultIfEmpty(0L)
-                .Max();
-            nextPlaylistRelationUsn = playlistRelations
-                .Select(relation => relation.rb_local_usn ?? 0L)
-                .DefaultIfEmpty(0L)
-                .Max();
         }
 
         private void EnsureGenreState()
@@ -673,7 +650,6 @@ namespace CueGen.Workflow
                 .Select(genre => long.TryParse(genre.ID, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0L)
                 .DefaultIfEmpty(0L)
                 .Max();
-            nextGenreUsn = genres.Select(genre => genre.rb_local_usn ?? 0L).DefaultIfEmpty(0L).Max();
         }
 
         private Genre FindSingleGenre(string name)
@@ -740,7 +716,7 @@ namespace CueGen.Workflow
                 Attribute = attribute,
                 ParentID = parentId,
                 UUID = CreateManagedPlaylistUuid(nextPlaylistId),
-                rb_local_usn = ++nextPlaylistUsn,
+                rb_local_usn = usn.Next(),
                 created_at = now,
                 updated_at = now
             };
@@ -786,6 +762,8 @@ namespace CueGen.Workflow
                 .OrderBy(relation => relation.TrackNo ?? int.MaxValue)
                 .ThenBy(relation => relation.ID, StringComparer.Ordinal)
                 .ToList();
+            // Rekordbox counts a move as one update shared by every row it renumbers.
+            long? moveUsn = null;
             for (var index = 0; index < ordered.Count; index++)
             {
                 var trackNo = index + 1;
@@ -793,7 +771,7 @@ namespace CueGen.Workflow
                     continue;
 
                 ordered[index].TrackNo = trackNo;
-                ordered[index].rb_local_usn = ++nextPlaylistRelationUsn;
+                ordered[index].rb_local_usn = moveUsn ??= usn.Next();
                 ordered[index].updated_at = now;
                 database.Update(ordered[index]);
             }
@@ -851,7 +829,7 @@ namespace CueGen.Workflow
                 Comment = desired.Name,
                 ContentUUID = content.UUID,
                 UUID = Generator.CreateManagedCueUuid(id),
-                rb_local_usn = ++nextCueUsn,
+                rb_local_usn = usn.Next(),
                 created_at = now,
                 updated_at = now
             };
@@ -921,7 +899,7 @@ namespace CueGen.Workflow
                 Comment = desired.Name,
                 ContentUUID = content.UUID,
                 UUID = Generator.CreateManagedCueUuid(id),
-                rb_local_usn = ++nextCueUsn,
+                rb_local_usn = usn.Next(),
                 created_at = now,
                 updated_at = now
             };
@@ -962,7 +940,7 @@ namespace CueGen.Workflow
             cue.Comment = desired.Name;
             cue.ContentUUID = content.UUID;
             SetLoop(cue, content, desired);
-            cue.rb_local_usn = ++nextCueUsn;
+            cue.rb_local_usn = usn.Next();
             cue.updated_at = DateTime.UtcNow;
             database.Update(cue);
             return true;
@@ -1002,7 +980,8 @@ namespace CueGen.Workflow
 
         private bool DeleteCue(Cue cue)
         {
-            database.Delete(cue);
+            if (database.Delete(cue) > 0)
+                usn.Next();
             cues.Remove(cue);
             return true;
         }
@@ -1027,7 +1006,7 @@ namespace CueGen.Workflow
                 };
                 contentCue.SetCues(allCues);
                 contentCue.rb_cue_count = allCues.Count;
-                contentCue.rb_local_usn = ++nextContentCueUsn;
+                contentCue.rb_local_usn = usn.Next();
                 contentCue.updated_at = now;
                 database.Insert(contentCue);
                 contentCues.Add(contentCue);
@@ -1036,7 +1015,7 @@ namespace CueGen.Workflow
 
             contentCue.SetCues(allCues);
             contentCue.rb_cue_count = allCues.Count;
-            contentCue.rb_local_usn = ++nextContentCueUsn;
+            contentCue.rb_local_usn = usn.Next();
             contentCue.updated_at = now;
             database.Update(contentCue);
         }

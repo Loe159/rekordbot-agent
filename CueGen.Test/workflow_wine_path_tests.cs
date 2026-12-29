@@ -30,6 +30,7 @@ namespace CueGen.Test
             var id = Guid.NewGuid().ToString("N");
             databasePath = Path.Combine(testDirectory, "workflow-wine-" + id + ".db");
             File.Copy(Path.Combine(testDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
 
             wineDirectory = Path.Combine(testDirectory, "wine-" + id);
             driveC = Path.Combine(wineDirectory, "drive_c");

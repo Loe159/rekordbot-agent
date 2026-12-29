@@ -35,6 +35,7 @@ namespace CueGen.Workflow
             using (var preview = new SQLiteConnection(new Generator(config).ConnectionString))
             {
                 var changed = prepare(preview) != null;
+                if (changed) new LocalUsnAllocator(preview).EnsureAvailable();
                 if (!config.DryRun && !changed) return SyncWrite.Unchanged;
                 if (config.DryRun)
                 {
@@ -102,6 +103,9 @@ namespace CueGen.Workflow
                 repository.ValidatePlaylistPreflight(document.DesiredPlaylists);
                 var changes = BuildChanges(repository, content, document);
                 var reviewDisposition = FinalizeChangesForReview(repository, content.ID, changes);
+
+                if (changes.Count > 0)
+                    new LocalUsnAllocator(database).EnsureAvailable();
 
                 if (!config.DryRun && changes.Count > 0)
                 {

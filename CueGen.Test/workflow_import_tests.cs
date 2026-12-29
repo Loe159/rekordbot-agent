@@ -23,6 +23,7 @@ namespace CueGen.Test
                 TestContext.CurrentContext.TestDirectory,
                 "workflow-import-" + Guid.NewGuid().ToString("N") + ".db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
         }
 
         [TearDown]

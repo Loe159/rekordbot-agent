@@ -123,6 +123,7 @@ namespace CueGen.Test
         {
             var databasePath = Path.Combine(directory, "test.db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
             var config = new Config { DatabasePath = databasePath, UseSqlCipher = false, DryRun = false };
 
             string contentId;

@@ -42,6 +42,7 @@ namespace CueGen.Test
             dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
             path = Path.Combine(dir, "master.db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), path);
+            LocalUsnFixture.AddCounter(path);
             var audio = Path.Combine(dir, "audio.mp3");
             File.WriteAllText(audio, "abc");
             statePath = Path.Combine(dir, "state", "sync-state.json");
@@ -133,6 +134,32 @@ namespace CueGen.Test
             var summary = Run();
             Assert.That(summary.Pending, Is.Zero);
             Assert.That(reports.Single(), Does.Contain(SyncClient.OperationId("x", RA, SyncResultStatus.Applied, null)));
+            Assert.That(TrackHasHouse(), Is.True);
+        }
+
+        [TestCase("DROP TABLE agentRegistry")]
+        [TestCase("DELETE FROM agentRegistry WHERE registry_id = 'localUpdateCount'")]
+        [TestCase("UPDATE agentRegistry SET int_1 = NULL WHERE registry_id = 'localUpdateCount'")]
+        public void MissingUpdateCounterStopsTheRunAndKeepsTheRevisionPending(string breakCounter)
+        {
+            using (var db = Open())
+                db.Execute(breakCounter);
+            changes = _ => Page("c1", Change("x", RA));
+            var bytes = File.ReadAllBytes(path);
+
+            Assert.That(() => Run(), Throws.TypeOf<LocalUsnUnavailableException>());
+            Assert.That(reports, Is.Empty, "a database problem is not the track's fault");
+            Assert.That(Backups(), Is.Empty);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+
+            using (var db = Open())
+            {
+                db.Execute("DROP TABLE IF EXISTS agentRegistry");
+            }
+            LocalUsnFixture.AddCounter(path);
+            changes = _ => Page("c2");
+            Assert.That(Run().Pending, Is.Zero);
+            Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
             Assert.That(TrackHasHouse(), Is.True);
         }
 
