@@ -491,9 +491,10 @@ namespace CueGen.Workflow
             }
 
             var memoryCues = existing.Where(cue => cue.Kind == 0).OrderBy(cue => cue.InMsec ?? 0).ToList();
-            // Unclaimed sync rows will be deleted. Only preserved rows reserve space up front;
-            // each accepted sync reuse or insertion takes one of the remaining places.
+            // Reserve matching rows before allocating new ones, so taking over a local cue
+            // cannot change which validated cues fit when the revision is replayed.
             var free = WorkflowMemoryCueRuleEngine.MaximumMemoryCues - memoryCues.Count(cue => !IsSyncCue(cue));
+            var additions = new List<SyncCue>();
             foreach (var spec in desired.Where(cue => cue.Slot == null).OrderBy(cue => cue.PositionMs).ThenBy(cue => cue.Id, StringComparer.Ordinal))
             {
                 if (spec.PositionMs > limit || spec.EndMs.HasValue && spec.EndMs.Value > limit)
@@ -508,14 +509,16 @@ namespace CueGen.Workflow
                     continue;
                 }
 
-                // A cue sync wrote before is reused; an agent-generated one at the same position is
-                // taken over, not duplicated next to it.
-                var existingSync = memoryCues.FirstOrDefault(cue => Generator.IsSyncCueUuid(cue.UUID) && cue.InMsec == spec.PositionMs);
-                var agent = existingSync == null
-                    ? memoryCues.FirstOrDefault(cue => IsManagedCue(cue) && cue.InMsec == spec.PositionMs)
-                    : null;
-                var reuse = existingSync ?? agent;
-                if (agent == null)
+                var samePosition = memoryCues.Where(cue => IsManagedCue(cue) && cue.InMsec == spec.PositionMs);
+                var syncRows = samePosition.Where(IsSyncCue);
+                var reuse = syncRows.FirstOrDefault(cue => SyncCueMatches(cue, spec, content))
+                    ?? syncRows.FirstOrDefault() ?? samePosition.FirstOrDefault();
+                if (reuse == null)
+                {
+                    additions.Add(spec);
+                    continue;
+                }
+                if (IsSyncCue(reuse))
                 {
                     if (free <= 0)
                     {
@@ -524,16 +527,21 @@ namespace CueGen.Workflow
                     }
                     free--;
                 }
-                if (reuse != null)
+                memoryCues.Remove(reuse);
+                plan.Kept.Add(reuse);
+                if (!SyncCueMatches(reuse, spec, content))
+                    plan.Writes.Add(new SyncCueWrite { Cue = reuse, Spec = spec, Insert = false });
+            }
+
+            foreach (var spec in additions)
+            {
+                if (free <= 0)
                 {
-                    memoryCues.Remove(reuse);
-                    plan.Kept.Add(reuse);
-                    if (!SyncCueMatches(reuse, spec, content))
-                        plan.Writes.Add(new SyncCueWrite { Cue = reuse, Spec = spec, Insert = false });
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.MemoryCueLimit));
                     continue;
                 }
-
-                plan.Writes.Add(new SyncCueWrite { Cue = null, Spec = spec, Insert = true });
+                free--;
+                plan.Writes.Add(new SyncCueWrite { Spec = spec, Insert = true });
             }
 
             foreach (var stale in existing.Where(cue => IsSyncCue(cue)))

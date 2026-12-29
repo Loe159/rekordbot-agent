@@ -329,6 +329,45 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void ReplayingOverCapacityKeepsTheSameMemoryCue()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                var count = db.Table<Cue>().Count(c => c.ContentID == Id && c.Kind == 0);
+                for (var i = count; i < 9; i++)
+                    db.Insert(new Cue { ID = "review" + i, ContentID = Id, Kind = 0, InMsec = 100 + i });
+                db.Insert(new Cue { ID = "88888", ContentID = Id, Kind = 0, InMsec = 5000,
+                    UUID = Generator.CreateManagedCueUuid(88888) });
+            }
+            var document = Document(genres: "[]", cues: "[]", memory:
+                "[{id:'early',position_ms:1000},{id:'later',position_ms:5000,label:'validated'}]");
+            const string reason = "1 validated cue(s) not applied: memory_cue_limit=1";
+            var first = Apply(document);
+            AssertOutcome(first, SyncResultStatus.Failed, reason, changed: true);
+            Assert.That(first.Unapplied.Single().Id, Is.EqualTo("early"));
+            using (var db = Open())
+            {
+                var memory = db.Table<Cue>().Where(c => c.ContentID == Id && c.Kind == 0).ToList();
+                Assert.That(memory, Has.Count.EqualTo(10));
+                var selected = memory.Single(c => Generator.IsSyncCueUuid(c.UUID));
+                Assert.That(selected.ID, Is.EqualTo("88888"));
+                Assert.That(selected.InMsec, Is.EqualTo(5000));
+            }
+
+            var before = File.ReadAllBytes(path);
+            var backups = Backups();
+            var replay = Apply(document);
+            Assert.Multiple(() =>
+            {
+                AssertOutcome(replay, SyncResultStatus.Failed, reason);
+                Assert.That(replay.Unapplied.Single().Id, Is.EqualTo("early"));
+                Assert.That(File.ReadAllBytes(path).SequenceEqual(before), Is.True);
+                Assert.That(Backups(), Is.EquivalentTo(backups));
+            });
+        }
+
+        [Test]
         public void ManualMemoryCueBlocksEveryEntryAtPosition()
         {
             using (var db = Open())
