@@ -51,9 +51,11 @@ namespace CueGen.Test
         private SyncWriteGuard NewGuard() => new(path, isRunning: () => running, dryRun: config.DryRun);
 
         private static string Document(string genres = "['House']", string cues = "[{slot:'A',position_ms:1000}]",
-            string sha = AbcSha256, string isrc = "USABC1234567") =>
+            string sha = AbcSha256, string isrc = "USABC1234567", string memory = null, string loops = null) =>
             "{schema_version:2,id:'x',isrc:'" + isrc + "',audio:{sha256:'" + sha + "'},genres:" + genres
-            + ",hot_cues:" + cues + ",phrases:[{id:'p1',type:'intro',start_ms:1000,end_ms:9000}]}";
+            + ",hot_cues:" + cues + (memory == null ? "" : ",memory_cues:" + memory)
+            + (loops == null ? "" : ",loops:" + loops)
+            + ",phrases:[{id:'p1',type:'intro',start_ms:1000,end_ms:9000}]}";
 
         private SyncTrackOutcome Apply(string document = null, string kind = SyncChangeKind.Upsert, Func<SyncTrack> fetch = null)
         {
@@ -214,6 +216,151 @@ namespace CueGen.Test
             running = false;
             File.WriteAllText(path + "-wal", "busy");
             Assert.That(importer.ApplySync(guard, db => throw new Exception()), Is.EqualTo(SyncWrite.Deferred));
+        }
+
+        [Test]
+        public void WritesEverySlotLabelColourMemoryCueAndLoop()
+        {
+            using (var db = Open())
+                db.Execute("UPDATE djmdContent SET Length=60, BPM=12800 WHERE ID=?", Id);
+            var cues = "[{slot:'A',position_ms:1500}," +
+                "{slot:'B',position_ms:2000,label:'HOOK',color:'aqua'}," +
+                "{slot:'C',position_ms:3000}," +
+                "{slot:'D',position_ms:4000,end_ms:5000}," +
+                "{slot:'E',position_ms:6000}," +
+                "{slot:'F',position_ms:7000,label:'ad-lib'}," +
+                "{slot:'G',position_ms:8000,color:'purple'}," +
+                "{slot:'H',position_ms:9000,end_ms:11000}]";
+            var memory = "[{id:'m1',position_ms:1200,label:'drop',color:'yellow'}," +
+                "{id:'m2',position_ms:13000}]";
+            var loops = "[{id:'l1',start_ms:13500,end_ms:14000,label:'loop',color:'green'}]";
+            AssertOutcome(Apply(Document(cues: cues, memory: memory, loops: loops)), SyncResultStatus.Applied, changed: true);
+
+            using var written = Open();
+            var cueRows = written.Table<Cue>().Where(c => c.ContentID == Id).OrderBy(c => c.Kind).ToList();
+            // A..C, D..H map to kinds 1-3 and 5-9 (kind 4 unused); labels and colours fall back to the taxonomy.
+            Assert.That(cueRows.Where(c => c.Kind >= 1 && c.Kind <= 9).Select(c => c.Kind), Is.EqualTo(new[] { 1, 2, 3, 5, 6, 7, 8, 9 }));
+            Assert.That(cueRows.Single(c => c.Kind == 2).Comment, Is.EqualTo("HOOK"));
+            Assert.That(cueRows.Single(c => c.Kind == 2).ColorTableIndex, Is.EqualTo(9), "aqua");
+            Assert.That(cueRows.Single(c => c.Kind == 1).Comment, Is.EqualTo("INTRO"));
+            Assert.That(cueRows.Single(c => c.Kind == 1).ColorTableIndex, Is.EqualTo(32), "yellow for INTRO");
+            Assert.That(cueRows.Single(c => c.Kind == 7).Comment, Is.EqualTo("ad-lib"));
+            // Hot loops: exact validated end, inactive, beat size only on whole beats (128 BPM = 468.75 ms/beat).
+            var hotLoop = cueRows.Single(c => c.Kind == 5);
+            Assert.That(hotLoop.OutMsec, Is.EqualTo(5000));
+            Assert.That(hotLoop.ActiveLoop, Is.EqualTo(0));
+            Assert.That(hotLoop.BeatLoopSize, Is.Null, "1000 ms is not a whole beat at 128 BPM");
+            var slotLoop = cueRows.Single(c => c.Kind == 9);
+            Assert.That(slotLoop.OutMsec, Is.EqualTo(11000));
+            // Memory cues and loops.
+            var drop = cueRows.Single(c => c.Kind == 0 && c.InMsec == 1200);
+            Assert.That(drop.Comment, Is.EqualTo("drop"));
+            Assert.That(drop.Color, Is.EqualTo(3), "yellow memory cue");
+            var plain = cueRows.Single(c => c.Kind == 0 && c.InMsec == 13000);
+            Assert.That(plain.Comment, Is.EqualTo(""));
+            Assert.That(plain.Color, Is.EqualTo(-1), "no colour validated means none");
+            var loop = cueRows.Single(c => c.Kind == 0 && c.InMsec == 13500);
+            Assert.That(loop.OutMsec, Is.EqualTo(14000));
+            Assert.That(loop.Color, Is.EqualTo(255), "loops carry the Rekordbox loop colour");
+            Assert.That(written.Table<Cue>().Any(c => c.ContentID == Id && Generator.IsSyncCueUuid(c.UUID)), Is.True);
+
+            var applied = File.ReadAllBytes(path);
+            guard = NewGuard();
+            AssertOutcome(Apply(Document(cues: cues, memory: memory, loops: loops)), SyncResultStatus.Applied);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(applied));
+            Assert.That(guard.BackupPath, Is.Null);
+        }
+
+        [Test]
+        public void ReplacedAndRemovedSyncCuesLeaveNoStaleCopiesAndKeptCuesStay()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                // A local manual cue and an old-style agent cue must survive untouched.
+                db.Insert(new Cue { ID = "manual", ContentID = Id, Kind = 3, InMsec = 55000 });
+                db.Insert(new Cue { ID = "agent", ContentID = Id, Kind = 1, InMsec = 2000, UUID = Generator.UUIDPrefix + "aaaa-bbbbccccdddd" });
+            }
+            AssertOutcome(Apply(Document(cues: "[{slot:'A',position_ms:1000},{slot:'B',position_ms:2500}]")),
+                SyncResultStatus.Applied, changed: true);
+            using (var db = Open())
+                Assert.That(db.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 1 && c.InMsec == 1000 && Generator.IsSyncCueUuid(c.UUID)),
+                    Is.True, "the agent-managed slot A cue was taken over, not duplicated");
+            // Second revision moves A to 1800 and drops B.
+            AssertOutcome(Apply(Document(cues: "[{slot:'A',position_ms:1800}]")), SyncResultStatus.Applied, changed: true);
+            using var final = Open();
+            Assert.That(final.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 2 && Generator.IsSyncCueUuid(c.UUID)), Is.False, "sync-written B removed");
+            Assert.That(final.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 1 && c.InMsec == 1000), Is.False, "old position cleaned up");
+            Assert.That(final.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 1 && c.InMsec == 1800), Is.True);
+            Assert.That(final.Get<Cue>("manual").InMsec, Is.EqualTo(55000));
+            Assert.That(final.Get<Cue>("agent").InMsec, Is.EqualTo(1800), "local agent cue updated in place");
+        }
+
+        [Test]
+        public void ManualCueConflictReportsFailedKeepsManualCueAndRetries()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                db.Insert(new Cue { ID = "manual", ContentID = Id, Kind = 2, InMsec = 40000, Comment = "mine" });
+            }
+            var outcome = Apply(Document(cues: "[{slot:'A',position_ms:1000},{slot:'B',position_ms:2000}]"));
+            AssertOutcome(outcome, SyncResultStatus.Failed, "1 validated cue(s) not applied: manual_cue_conflict=1", changed: true);
+            Assert.That(outcome.Unapplied, Has.Count.EqualTo(1));
+            Assert.That(outcome.Unapplied[0].Slot, Is.EqualTo("B"));
+            using (var db = Open())
+            {
+                Assert.That(db.Get<Cue>("manual").InMsec, Is.EqualTo(40000), "the manual cue is never touched");
+                Assert.That(db.Table<Cue>().Any(c => c.ContentID == Id && c.Kind == 1 && c.InMsec == 1000), Is.True, "other cues still written");
+            }
+            // The slot is freed: the next run completes, and a replay is then unchanged.
+            using (var db = Open()) db.Execute("UPDATE djmdCue SET Kind=7 WHERE ID='manual'");
+            AssertOutcome(Apply(Document(cues: "[{slot:'A',position_ms:1000},{slot:'B',position_ms:2000}]")),
+                SyncResultStatus.Applied, changed: true);
+            AssertOutcome(Apply(Document(cues: "[{slot:'A',position_ms:1000},{slot:'B',position_ms:2000}]")),
+                SyncResultStatus.Applied);
+        }
+
+        [Test]
+        public void MemoryCueLimitAndOutsideTrackAreReportedNotApplied()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                for (var i = 0; i < WorkflowMemoryCueRuleEngine.MaximumMemoryCues; i++)
+                    db.Insert(new Cue { ID = "m" + i, ContentID = Id, Kind = 0, InMsec = 100 + i });
+            }
+            using var probe = Open();
+            var existingMemory = probe.Table<Cue>().Count(c => c.ContentID == Id && c.Kind == 0);
+            var memory = "[{id:'m1',position_ms:20000},{id:'m2',position_ms:21000}]";
+            var outcome = Apply(Document(genres: "[]", cues: "[]", memory: memory));
+            AssertOutcome(outcome, SyncResultStatus.Failed, "2 validated cue(s) not applied: memory_cue_limit=2");
+            Assert.That(outcome.Unapplied.Select(c => c.Reason), Is.All.EqualTo(SyncUnappliedReasons.MemoryCueLimit));
+            using (var db = Open())
+                Assert.That(db.Table<Cue>().Count(c => c.ContentID == Id && c.Kind == 0),
+                    Is.EqualTo(existingMemory), "nothing inserted past the limit");
+
+            // Positions beyond the track end.
+            var past = Apply(Document(genres: "[]", cues: "[{slot:'A',position_ms:61500}]", memory: "[{id:'m9',position_ms:70000}]"));
+            AssertOutcome(past, SyncResultStatus.Failed, "2 validated cue(s) not applied: outside_track=2");
+            Assert.That(past.Unapplied.Select(c => c.Reason), Is.All.EqualTo(SyncUnappliedReasons.OutsideTrack));
+        }
+
+        [Test]
+        public void DryRunListsUnappliedAndWritesNothing()
+        {
+            using (var db = Open()) db.Insert(new Cue { ID = "manual", ContentID = Id, Kind = 2, InMsec = 40000 });
+            config.DryRun = true;
+            guard = NewGuard();
+            var before = File.ReadAllBytes(path);
+            var files = Directory.GetFiles(dir).OrderBy(f => f).ToArray();
+            var outcome = Apply(Document(cues: "[{slot:'B',position_ms:2000}]"));
+            Assert.That(outcome.Deferred, Is.False);
+            Assert.That(outcome.Status, Is.EqualTo(SyncResultStatus.Failed));
+            Assert.That(outcome.Reason, Is.EqualTo("1 validated cue(s) not applied: manual_cue_conflict=1"));
+            Assert.That(outcome.Unapplied, Has.Count.EqualTo(1));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Directory.GetFiles(dir).OrderBy(f => f), Is.EqualTo(files));
         }
 
         [Test]

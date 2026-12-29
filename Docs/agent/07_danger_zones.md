@@ -107,6 +107,8 @@ Before editing: distinguish managed/user cues, accept explicit slots, reject col
 
 Validation: preserve unrelated cues; upsert A/C/E idempotently; reject duplicate/out-of-range slots; verify names and colors.
 
+Sync cues follow their own rule (`RekordboxWorkflowRepository.PlanSyncCues`/`ApplySyncCues`, used by `--sync`): sync-written cues keep the managed UUID prefix but set the top bit of its suffix (`Generator.CreateSyncCueUuid`, recognised by `IsSyncCueUuid`), so sync only replaces or deletes cues it wrote itself. A manual (non-managed) cue on a requested hot slot or at a memory-cue position is never touched: the cue is listed as `manual_cue_conflict` and the track is reported `failed` until the user frees the slot. Cues written by the local workflow tools (managed but not sync-marked) are left alone.
+
 ## Working tree and reproducibility
 
 Paths: repository root, untracked C# files, staged `.env`, `MusicTests/`, and IDE/build artifacts.

@@ -75,6 +75,7 @@ Audio never leaves the user's machines: the server and the agent are both the ow
 - `404 track_not_found`, `404 revision_not_found` for unknown tracks or revisions.
 - Results are operational data (SQLite `sync_results`, with the reporting token id for audit). They are never written to the data repository.
 - A write deferred because Rekordbox is open is not reported: the track stays `pending` and the agent retries later.
+- Every cue in a validated revision (`hot_cues` slots A–H, `memory_cues`, `loops`) is written or the track is reported `failed` with a reason listing what could not be applied (for example `2 validated cue(s) not applied: manual_cue_conflict=1, memory_cue_limit=1`). A track is never reported `applied` while validated cues are missing. Fields written before a partial failure stay in the database; the track is retried on the next run and completes once the conflict is resolved (a manual Rekordbox cue is never changed or deleted by sync).
 
 ## 5. Sync status
 
