@@ -258,12 +258,21 @@ namespace CueGen.Test
             Assert.That(server.Reports, Is.Empty);
 
             server.AudioFails = false;
-            var ready = Sync(0, "--audio-dir=" + audioDir);
+            Assert.That(retry["import_xml"].Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(File.Exists(Path.Combine(audioDir, "rekordbot-import.xml")), Is.False, "a failed download is never offered");
+
+            var ready = Sync(0, "--audio-dir=" + audioDir, "--path-map=Z:=/");
             Assert.That((int)ready["ready_to_import"], Is.EqualTo(1));
+            var xml = (string)ready["import_xml"];
+            Assert.That(xml, Is.EqualTo(Path.Combine(audioDir, "rekordbot-import.xml")));
+            var listed = File.ReadAllBytes(xml);
+            Assert.That(Encoding.UTF8.GetString(listed), Does.Contain("Entries=\"1\"").And.Contain("%5Bba7816bf8f01%5D.mp3"));
+            Assert.That((string)Sync(0, "--audio-dir=" + audioDir, "--path-map=Z:=/")["import_xml"], Is.EqualTo(xml));
+            Assert.That(File.ReadAllBytes(xml), Is.EqualTo(listed));
             Assert.That((int)ready["pending"], Is.Zero);
             Assert.That((string)ready["results"].Single()["audio_path"], Is.EqualTo(file));
             Assert.That(File.ReadAllText(file), Is.EqualTo("abc"));
-            Assert.That(server.Reports.Single(), Does.Contain(SyncReasons.AudioReady));
+            Assert.That(server.Reports, Is.Not.Empty.And.All.Contains(SyncReasons.AudioReady));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
         }
 

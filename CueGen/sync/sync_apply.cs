@@ -1,6 +1,8 @@
 using CueGen.Workflow;
 using System;
+using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 
 namespace CueGen.Sync
 {
@@ -8,6 +10,8 @@ namespace CueGen.Sync
     {
         public SyncRunSummary Summary { get; set; }
         public string BackupPath { get; set; }
+        // Rekordbox XML listing the tracks ready to import; null when there is no current file.
+        public string ImportXmlPath { get; set; }
     }
 
     /// <summary>
@@ -36,7 +40,12 @@ namespace CueGen.Sync
             var summary = new SyncApplyService(client, store, journal,
                 c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
                 mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
-            return new SyncApplyReport { Summary = summary, BackupPath = guard.BackupPath };
+            var report = new SyncApplyReport { Summary = summary, BackupPath = guard.BackupPath };
+            // A deferred run stopped before seeing every waiting track: the previous list stays.
+            if (audio != null && !config.DryRun && !summary.Deferred)
+                report.ImportXmlPath = new SyncImportXml(audio.Directory, config.PathMap, needsMapping: RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+                    .Update(summary.Processed.Select(p => p.Outcome).Where(o => o.Audio == SyncAudioState.Ready));
+            return report;
         }
     }
 }

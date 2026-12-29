@@ -87,6 +87,31 @@ namespace CueGen.Workflow
         }
 
         /// <summary>
+        /// Translates a local path back to the drive path Rekordbox uses, through the deepest mapped directory
+        /// that contains it. Returns null when no drive leads to it.
+        /// </summary>
+        public string Unmap(string localPath)
+        {
+            // A backslash inside a Unix file name would become a separator.
+            if (string.IsNullOrEmpty(localPath) || Path.DirectorySeparatorChar == '/' && localPath.Contains('\\'))
+                return null;
+
+            var path = Normalize(localPath);
+            foreach (var (letter, root) in targets.Select(pair => (pair.Key, Normalize(pair.Value)))
+                .OrderByDescending(pair => pair.Item2.Length).ThenBy(pair => pair.Key))
+            {
+                if (path == root)
+                    return letter + ":/";
+                if (path.StartsWith(root + "/", StringComparison.Ordinal))
+                    return letter + ":" + path.Substring(root.Length);
+            }
+            return null;
+
+            static string Normalize(string value) =>
+                Path.GetFullPath(value).Replace(Path.DirectorySeparatorChar, '/').TrimEnd('/');
+        }
+
+        /// <summary>
         /// Gets the drive letter of a Windows drive path that has no mapping, or null.
         /// </summary>
         public char? UnmappedDrive(string path)
