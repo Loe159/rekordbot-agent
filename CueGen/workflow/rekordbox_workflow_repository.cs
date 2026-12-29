@@ -456,6 +456,8 @@ namespace CueGen.Workflow
             ["green"] = 4, ["aqua"] = 5, ["blue"] = 6, ["purple"] = 7
         };
 
+        public bool HasSyncCues(string contentId) => cues.Any(cue => cue.ContentID == contentId && IsSyncCue(cue));
+
         public SyncCuePlan PlanSyncCues(Content content, IList<SyncCue> desired)
         {
             var plan = new SyncCuePlan();
@@ -489,9 +491,9 @@ namespace CueGen.Workflow
             }
 
             var memoryCues = existing.Where(cue => cue.Kind == 0).OrderBy(cue => cue.InMsec ?? 0).ToList();
-            // Rekordbox holds ten memory cues per track, manual ones included: free places go to
-            // the validated cues by position, the rest is reported instead of dropped.
-            var free = WorkflowMemoryCueRuleEngine.MaximumMemoryCues - memoryCues.Count;
+            // Unclaimed sync rows will be deleted. Only preserved rows reserve space up front;
+            // each accepted sync reuse or insertion takes one of the remaining places.
+            var free = WorkflowMemoryCueRuleEngine.MaximumMemoryCues - memoryCues.Count(cue => !IsSyncCue(cue));
             foreach (var spec in desired.Where(cue => cue.Slot == null).OrderBy(cue => cue.PositionMs).ThenBy(cue => cue.Id, StringComparer.Ordinal))
             {
                 if (spec.PositionMs > limit || spec.EndMs.HasValue && spec.EndMs.Value > limit)
@@ -500,10 +502,8 @@ namespace CueGen.Workflow
                     continue;
                 }
 
-                var manual = memoryCues.FirstOrDefault(cue => !IsManagedCue(cue) && cue.InMsec == spec.PositionMs);
-                if (manual != null)
+                if (memoryCues.Any(cue => !IsManagedCue(cue) && cue.InMsec == spec.PositionMs))
                 {
-                    memoryCues.Remove(manual);
                     plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.ManualCueConflict));
                     continue;
                 }
@@ -515,6 +515,15 @@ namespace CueGen.Workflow
                     ? memoryCues.FirstOrDefault(cue => IsManagedCue(cue) && cue.InMsec == spec.PositionMs)
                     : null;
                 var reuse = existingSync ?? agent;
+                if (agent == null)
+                {
+                    if (free <= 0)
+                    {
+                        plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.MemoryCueLimit));
+                        continue;
+                    }
+                    free--;
+                }
                 if (reuse != null)
                 {
                     memoryCues.Remove(reuse);
@@ -524,12 +533,6 @@ namespace CueGen.Workflow
                     continue;
                 }
 
-                if (free <= 0)
-                {
-                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.MemoryCueLimit));
-                    continue;
-                }
-                free--;
                 plan.Writes.Add(new SyncCueWrite { Cue = null, Spec = spec, Insert = true });
             }
 
@@ -541,6 +544,9 @@ namespace CueGen.Workflow
 
         public void ApplySyncCues(Content content, SyncCuePlan plan)
         {
+            foreach (var stale in plan.Deletes)
+                DeleteCue(stale);
+
             foreach (var write in plan.Writes)
             {
                 if (write.Insert)
@@ -567,9 +573,6 @@ namespace CueGen.Workflow
                     database.Update(write.Cue);
                 }
             }
-
-            foreach (var stale in plan.Deletes)
-                DeleteCue(stale);
 
             if (plan.Changed || !IsContentCueConsistent(content.ID))
                 SyncContentCue(content);

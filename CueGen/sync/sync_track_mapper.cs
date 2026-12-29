@@ -231,14 +231,8 @@ namespace CueGen.Workflow
 
             var desired = ParseSyncCues(track);
             var repository = new RekordboxWorkflowRepository(db);
-            if (genres.Count == 0 && desired.Count == 0)
-            {
-                if (audio != null && MatchSync(repository.GetContents(), repository.GetArtists(), track, audio).Matches.Count == 0)
-                    throw NotInLibrary();
-                throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
-            }
-
-            var content = ResolveSync(repository, track, audio);
+            var cleanupOnly = genres.Count == 0 && desired.Count == 0;
+            var content = ResolveSync(repository, track, audio, cleanupOnly);
             var plan = repository.PlanSyncCues(content, desired);
             foreach (var item in plan.Unapplied)
                 unapplied?.Add(item);
@@ -401,13 +395,15 @@ namespace CueGen.Workflow
         }
 
         // Only an existing Rekordbox track whose local file has the server's audio hash is touched.
-        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track, SyncAudioStore audio)
+        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track, SyncAudioStore audio, bool cleanupOnly)
         {
             var contents = repository.GetContents();
             var artists = repository.GetArtists();
             var (identity, matches) = MatchSync(contents, artists, track, audio);
-            if (matches.Count == 0)
+            if (matches.Count == 0 && (!cleanupOnly || audio != null))
                 throw NotInLibrary();
+            if (cleanupOnly && (matches.Count != 1 || !repository.HasSyncCues(matches[0].ID)))
+                throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
             if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].FolderPath))
                 throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoUniqueLocalTrack);
 

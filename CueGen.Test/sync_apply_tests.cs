@@ -297,6 +297,53 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void EmptyRevisionClearsSyncCue()
+        {
+            AssertOutcome(Apply(Document(genres: "[]")), SyncResultStatus.Applied, changed: true);
+            var outcome = Apply(Document(genres: "[]", cues: "[]", memory: "[]", loops: "[]"));
+            AssertOutcome(outcome, SyncResultStatus.Applied, changed: true);
+            using var db = Open();
+            Assert.That(db.Table<Cue>().Where(c => c.ContentID == Id).ToList().Any(c => Generator.IsSyncCueUuid(c.UUID)), Is.False);
+        }
+
+        [Test]
+        public void MoveAtMemoryCapacityAppliesFirstTime()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                var count = db.Table<Cue>().Count(c => c.ContentID == Id && c.Kind == 0);
+                for (var i = count; i < 9; i++)
+                    db.Insert(new Cue { ID = "review" + i, ContentID = Id, Kind = 0, InMsec = 100 + i });
+            }
+            AssertOutcome(Apply(Document(genres: "[]", cues: "[]", memory: "[{id:'m',position_ms:1000}]")), SyncResultStatus.Applied, changed: true);
+            var moved = Document(genres: "[]", cues: "[]", memory: "[{id:'m',position_ms:2000}]");
+            AssertOutcome(Apply(moved), SyncResultStatus.Applied, changed: true);
+            using (var db = Open())
+            {
+                var memory = db.Table<Cue>().Where(c => c.ContentID == Id && c.Kind == 0).ToList();
+                Assert.That(memory, Has.Count.EqualTo(10));
+                Assert.That(memory.Single(c => Generator.IsSyncCueUuid(c.UUID)).InMsec, Is.EqualTo(2000));
+            }
+            AssertOutcome(Apply(moved), SyncResultStatus.Applied);
+        }
+
+        [Test]
+        public void ManualMemoryCueBlocksEveryEntryAtPosition()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET Length=60 WHERE ID=?", Id);
+                db.Insert(new Cue { ID = "review-manual", ContentID = Id, Kind = 0, InMsec = 1200 });
+            }
+            var outcome = Apply(Document(genres: "[]", cues: "[]", memory: "[{id:'m',position_ms:1200}]", loops: "[{id:'l',start_ms:1200,end_ms:3000}]"));
+            AssertOutcome(outcome, SyncResultStatus.Failed, "2 validated cue(s) not applied: manual_cue_conflict=2");
+            Assert.That(outcome.Unapplied.Select(c => c.Id), Is.EquivalentTo(new[] { "m", "l" }));
+            using var final = Open();
+            Assert.That(final.Get<Cue>("review-manual").InMsec, Is.EqualTo(1200));
+        }
+
+        [Test]
         public void ManualCueConflictReportsFailedKeepsManualCueAndRetries()
         {
             using (var db = Open())
