@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -274,6 +275,16 @@ namespace CueGen.Test
             Assert.That(File.ReadAllText(file), Is.EqualTo("abc"));
             Assert.That(server.Reports, Is.Not.Empty.And.All.Contains(SyncReasons.AudioReady));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void VersionPrintsTheBuildAndExits()
+        {
+            var version = typeof(Generator).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
+            var result = Run("--version");
+            Assert.That(result.ExitCode, Is.Zero, result.Output + result.Error);
+            Assert.That(result.Output.Trim(), Is.EqualTo(version));
+            Assert.That(server.Reports, Is.Empty);
         }
 
         [Test]

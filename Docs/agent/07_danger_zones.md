@@ -132,3 +132,15 @@ What can break: Rekordbox sync/USN consistency, playlist visibility, beatgrids, 
 Before editing: read `Docs/agent/09_rekordbox7_spike.md` and run `--rekordbox-report` on a copied database.
 
 Validation: tests on fixtures for each change, then the owner's manual steps in `09_rekordbox7_spike.md` on a throwaway track with a tar backup.
+
+## Sync service
+
+Paths: `nix/module.nix`, `nix/rekordbot-sync.sh`.
+
+Why sensitive: the service writes to the owner's database without anyone watching, and it holds a server token.
+
+What can break: hiding other processes from the service (`ProtectProc`, `PrivatePIDs`, a container) makes the sync believe Rekordbox is closed, and it would write under a running Rekordbox. Putting the token in the module's `environment`, `extraArgs` or a store path makes it readable by every local account.
+
+Before editing: keep the service and the timer off by default, and pass only the path of the token file.
+
+Validation: `nix flake check -L`. It checks the deferral with a process named `rekordbox`; only the owner can check it with Rekordbox under Wine.

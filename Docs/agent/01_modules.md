@@ -86,3 +86,11 @@ Purpose: verify database reads/writes, cue generation, ANLZ parsing, filters, lo
 - Untracked stale test: `CueGen.Test/BeatportTests.cs` targets an API not present in the current `BeatportClient`.
 - Fixtures: `CueGen.Test/test.db`, `content/`, `share/`, and `json/`.
 - Pattern: copy the seed database per test, run the generator, normalize volatile IDs/dates, and compare golden JSON.
+
+## Nix package and sync service
+
+Purpose: build the CLI offline and run `--sync` as an opt-in systemd user service.
+
+- Main files: `nix/package.nix`, `nix/deps.json` (generated NuGet lock), `nix/rekordbot-sync.sh` (environment to CLI options), `nix/module.nix` (NixOS module), exposed by `flake.nix`.
+- Tests: `nix/module-eval-test.nix` (defaults and refused settings), `nix/module-test.nix` with `nix/fake-server.py` (the service in VMs).
+- Usage: `06_build_test_run.md`.
