@@ -22,6 +22,7 @@ namespace CueGen.Test
                 TestContext.CurrentContext.TestDirectory,
                 "workflow-playlists-" + Guid.NewGuid().ToString("N") + ".db");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), databasePath);
+            LocalUsnFixture.AddCounter(databasePath);
             using var database = OpenDatabase();
             database.CreateTable<Playlist>();
             database.CreateTable<SongPlaylist>();

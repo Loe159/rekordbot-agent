@@ -152,6 +152,9 @@ namespace CueGen.Workflow
                     result.Ready = false;
                 }
 
+                if (result.Changes.Count > 0)
+                    new LocalUsnAllocator(database).EnsureAvailable();
+
                 if (!config.DryRun && result.Changes.Count > 0)
                 {
                     mutationAttempted = true;
@@ -167,7 +170,7 @@ namespace CueGen.Workflow
             }
             catch (Exception exception)
             {
-                // A rolled-back transaction may have changed cached lists and ID/USN counters.
+                // A rolled-back transaction may have changed cached lists and ID counters.
                 if (mutationAttempted)
                     repository = null;
                 result.Errors.Add(exception.Message);

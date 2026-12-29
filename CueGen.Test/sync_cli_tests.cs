@@ -105,6 +105,12 @@ namespace CueGen.Test
             });
         }
 
+        private long Counter()
+        {
+            using var db = Open(readOnly: true);
+            return LocalUsnFixture.Read(db);
+        }
+
         private (int Genres, int HotCues) Managed()
         {
             using var db = Open(readOnly: true);
@@ -203,6 +209,18 @@ namespace CueGen.Test
             Assert.That(UserData(), Is.EqualTo(userData));
             Assert.That(Sidecars(), Is.Empty);
 
+            using (var db = Open(readOnly: true))
+            {
+                var written = db.Table<MyTag>().Select(t => t.rb_local_usn)
+                    .Concat(db.Table<SongMyTag>().Select(s => s.rb_local_usn))
+                    .Concat(db.Table<Cue>().Select(q => q.rb_local_usn))
+                    .Concat(db.Table<ContentCue>().Select(q => q.rb_local_usn))
+                    .Where(value => value.HasValue).Select(value => value.Value).OrderBy(value => value).ToList();
+                Assert.That(written, Is.Not.Empty);
+                Assert.That(written, Is.EqualTo(Enumerable.Range(43, written.Count)));
+                Assert.That(LocalUsnFixture.Read(db), Is.EqualTo(written.Last()));
+            }
+
             var after = File.ReadAllBytes(path);
             var replayed = Sync(0);
             Assert.That((bool)replayed["results"].Single()["changed"], Is.False);
@@ -281,12 +299,33 @@ namespace CueGen.Test
             {
                 db.Execute("UPDATE djmdContent SET Title='half written'");
                 db.Execute("DELETE FROM djmdSongPlaylist");
+                Assert.That(new LocalUsnAllocator(db).Next(), Is.EqualTo(43));
                 throw new InvalidDataException();
             }));
             Assert.That(UserData(), Is.EqualTo(userData));
+            Assert.That(Counter(), Is.EqualTo(42));
             using (var db = Open(readOnly: true))
                 Assert.That(db.Find<Content>(MatchedId).Title, Is.EqualTo("Matched"));
             Assert.That(Sidecars(), Is.Empty);
+        }
+
+        [Test]
+        public void MissingUpdateCounterStopsTheCliWithoutWritingOrReporting()
+        {
+            if (RekordboxSafety.IsRekordboxRunning())
+                Assert.Ignore("A real Rekordbox process is running: the CLI would defer");
+            using (var db = Open())
+                db.Execute("DELETE FROM agentRegistry");
+            var before = File.ReadAllBytes(path);
+            foreach (var arguments in new[] { new[] { "--sync", "--dryrun" }, new[] { "--sync" } })
+            {
+                var result = Run(arguments);
+                Assert.That(result.ExitCode, Is.EqualTo(1), result.Output + result.Error);
+                Assert.That(result.Output + result.Error, Does.Contain("agentRegistry.localUpdateCount"));
+            }
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Backups(), Is.Empty);
+            Assert.That(server.Reports, Is.Empty);
         }
 
         [Test]

@@ -31,6 +31,7 @@ namespace CueGen.Workflow
                     .ToList();
                 if (active.Count > 0)
                 {
+                    new LocalUsnAllocator(database).EnsureAvailable();
                     result.Changes.Add(new WorkflowImportChange {
                         Field = "generated_loops.auto_activate", Before = active,
                         After = new { ActiveLoop = false, CueCount = active.Count }

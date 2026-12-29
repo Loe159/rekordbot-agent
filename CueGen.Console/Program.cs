@@ -282,6 +282,11 @@ namespace CueGen.Console
                 Log.Error("Sync stopped: cannot use the Rekordbox database ({0}); nothing was reported, pending tracks stay queued", ex.Result);
                 return 1;
             }
+            catch (LocalUsnUnavailableException ex)
+            {
+                Log.Error("Sync stopped: {0}; pending tracks stay queued", ex.Message);
+                return 1;
+            }
             catch (Exception ex) when (ex is InvalidOperationException || ex is System.Net.Http.HttpRequestException
                 || ex is IOException || ex is TaskCanceledException || ex is ArgumentException || ex is UnauthorizedAccessException)
             {
