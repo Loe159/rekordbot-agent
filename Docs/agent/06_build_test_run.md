@@ -163,7 +163,7 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
 
 x86_64-linux only. The build is offline: NuGet packages come from `nix/deps.json`, and the test suite runs inside it.
 
-- `nix build .#default`: the package. `nix flake check -L`: the package, the module evaluation tests and the service in NixOS VMs (needs `/dev/kvm`). The VMs use a loopback server and a junk file as database.
+- `nix build .#default`: the package. `nix flake check -L`: the package, the module evaluation tests and the service in NixOS VMs (needs `/dev/kvm`). The VMs use a loopback server and a junk file as database; the loopback server also answers `POST /api/v1/sync/heartbeat` and records each request (with the heartbeat body) so the VM tests can assert on presence reports.
 - `rekordbot-agent`: the CLI as is. `rekordbot-agent --version` prints the version and the commit it was built from.
 - `rekordbot-sync` (also `nix run .`): `rekordbot-agent --sync` configured by the variables below. Its arguments come last, so they win over the variables.
 

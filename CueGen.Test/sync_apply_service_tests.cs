@@ -29,8 +29,10 @@ namespace CueGen.Test
         private Func<string, HttpResponseMessage> changes;
         private Func<string, string, HttpResponseMessage> tracks;
         private Func<JObject, HttpResponseMessage> results;
+        private Func<HttpRequestMessage, HttpResponseMessage> heartbeat;
         private readonly List<string> cursors = new List<string>();
         private readonly List<string> reports = new List<string>();
+        public readonly List<JObject> heartbeats = new List<JObject>();
 
         private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
 
@@ -60,6 +62,8 @@ namespace CueGen.Test
             changes = _ => Page("c1");
             tracks = (_, revision) => Track(revision);
             results = _ => FakeHttpMessageHandler.Json(HttpStatusCode.Created, "{}");
+            heartbeat = null;
+            heartbeats.Clear();
             http = new FakeHttpMessageHandler { Fallback = Route };
         }
 
@@ -84,6 +88,14 @@ namespace CueGen.Test
                 var body = request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 reports.Add(body);
                 return results(JObject.Parse(body));
+            }
+            if (route == "/api/v1/sync/heartbeat" && request.Method == HttpMethod.Post)
+            {
+                var body = request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (heartbeat != null)
+                    return heartbeat(request);
+                heartbeats.Add(JObject.Parse(body));
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"agent\":{\"online\":true}}");
             }
             throw new InvalidOperationException("Unexpected request " + request.RequestUri);
         }
@@ -418,6 +430,7 @@ namespace CueGen.Test
             Assert.That(planned.BackupPath, Is.Null);
             Assert.That(Directory.Exists(StateDir), Is.False);
             Assert.That(reports, Is.Empty);
+            Assert.That(heartbeats, Is.Empty, "a dry run sends no heartbeat");
 
             var deferred = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => true);
             Assert.That(deferred.Summary.Deferred, Is.True);
@@ -425,6 +438,10 @@ namespace CueGen.Test
             Assert.That(deferred.Summary.Pending, Is.EqualTo(1));
             Assert.That(reports, Is.Empty);
             Assert.That(Backups(), Is.Empty);
+            Assert.That(heartbeats.Select(h => (string)h["state"]),
+                Is.EqualTo(new[] { "syncing", "waiting_rekordbox" }), "the wait is reported as presence");
+            Assert.That((string)heartbeats.Last()["message"], Does.Not.Contain(dir));
+            heartbeats.Clear();
 
             changes = _ => Page("c2");
             var applied = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => false);
@@ -433,12 +450,40 @@ namespace CueGen.Test
             Assert.That(applied.BackupPath, Is.Not.Null.And.Matches<string>(File.Exists));
             Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
             Assert.That(TrackHasHouse(), Is.True);
+            Assert.That(heartbeats.Select(h => (string)h["state"]), Is.EqualTo(new[] { "syncing", "idle" }));
+            heartbeats.Clear();
 
             tracks = (_, revision) => Track(revision, "['Techno']");
             changes = _ => Page("c3", Change("x", RB));
             var second = SyncApply.Run(new Config { DatabasePath = path, UseSqlCipher = false }, options, 1, null, new HttpClient(http), () => false);
             Assert.That(second.BackupPath, Is.Not.EqualTo(applied.BackupPath));
             Assert.That(Backups(), Is.EqualTo(new[] { second.BackupPath }), "retention 1 keeps only the newest backup");
+        }
+
+        [Test]
+        public void HeartbeatFailuresNeverFailTheRun()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            heartbeat = _ => Error(HttpStatusCode.Forbidden, "agent_token_required");
+            changes = _ => Page("c1", Change("x", RA));
+
+            var applied = SyncApply.Run(config, options, 1, null, new HttpClient(http), () => false);
+
+            Assert.That(applied.Summary.Pending + applied.Summary.Unacknowledged, Is.Zero);
+            Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
+        }
+
+        [Test]
+        public void AFailingRunStillReportsErrorPresence()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            changes = _ => Page("c1", Change("x", RA));
+            results = _ => Error(HttpStatusCode.Conflict, SyncApiException.OperationConflict);
+
+            Assert.That(() => SyncApply.Run(config, options, 1, null, new HttpClient(http), () => false),
+                Throws.TypeOf<SyncApiException>(), "the run failure is not swallowed");
+            Assert.That(heartbeats.Select(h => (string)h["state"]), Is.EqualTo(new[] { "syncing", "error" }));
+            Assert.That((string)heartbeats.Last()["message"], Is.Not.Null.And.Not.Empty);
         }
     }
 }

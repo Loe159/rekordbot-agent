@@ -22,8 +22,12 @@ class Handler(BaseHTTPRequestHandler):
     def answer(self):
         path = self.path.split("?")[0]
         with open("requests", "a") as log:
-            log.write(f"{self.command} {path} {self.headers.get('Authorization')}\n")
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            log.write(f"{self.command} {path} {self.headers.get('Authorization')}")
+            # The heartbeat body carries the presence state the tests assert on.
+            if path == "/api/v1/sync/heartbeat":
+                log.write(" " + body)
+            log.write("\n")
         if os.path.exists("delay"):
             time.sleep(float(open("delay").read()))
         status, body = 200, {}
@@ -33,6 +37,8 @@ class Handler(BaseHTTPRequestHandler):
             body = {"changes": changes, "since": None, "until": "u", "has_more": False, "next_cursor": "c1"}
         elif path == "/api/v1/sync/tracks/x":
             body = TRACK
+        elif path == "/api/v1/sync/heartbeat":
+            body = {"agent": {"online": True}}
         elif path == "/api/v1/sync/results":
             status = 201
         else:

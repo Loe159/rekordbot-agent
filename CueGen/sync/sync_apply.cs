@@ -25,7 +25,7 @@ namespace CueGen.Sync
             Run(config, options, retention, taxonomy, null, null, audioDir);
 
         internal static SyncApplyReport Run(Config config, SyncClientOptions options, int retention, WorkflowTaxonomy taxonomy,
-            HttpClient http, Func<bool> isRunning, string audioDir = null)
+            HttpClient http, Func<bool> isRunning, string audioDir = null, TimeSpan? heartbeatInterval = null)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             if (options == null) throw new ArgumentNullException(nameof(options));
@@ -37,15 +37,37 @@ namespace CueGen.Sync
             var audio = audioDir == null ? null : new SyncAudioStore(client, audioDir, config.DryRun);
             var applier = new SyncTrackApplier(new WorkflowImportService(config, taxonomy), guard, audio);
             using var journal = new SyncJournal(options.StatePath, config.DatabasePath, options.ServerUrl, config.DryRun);
-            var summary = new SyncApplyService(client, store, journal,
-                c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
-                mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
-            var report = new SyncApplyReport { Summary = summary, BackupPath = guard.BackupPath };
-            // A deferred run stopped before seeing every waiting track: the previous list stays.
-            if (audio != null && !config.DryRun && !summary.Deferred)
-                report.ImportXmlPath = new SyncImportXml(audio.Directory, config.PathMap, needsMapping: RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-                    .Update(summary.Processed.Select(p => p.Outcome).Where(o => o.Audio == SyncAudioState.Ready));
-            return report;
+            // A dry run reports nothing to the server, so it sends no presence either. The run is
+            // created after the journal lock: a run refused on contention sends nothing.
+            using var heartbeat = config.DryRun ? null : new SyncHeartbeat(client, heartbeatInterval ?? SyncHeartbeat.DefaultInterval);
+            try
+            {
+                heartbeat?.Send(SyncHeartbeatState.Syncing);
+                var summary = new SyncApplyService(client, store, journal,
+                    c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
+                    mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
+                heartbeat?.Send(summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning
+                    ? SyncHeartbeatState.WaitingRekordbox : SyncHeartbeatState.Idle,
+                    summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning
+                        ? SyncHeartbeat.WaitingForRekordbox
+                        : null);
+                return Report(summary);
+            }
+            catch (Exception)
+            {
+                heartbeat?.Send(SyncHeartbeatState.Error, SyncHeartbeat.Failed);
+                throw;
+            }
+
+            SyncApplyReport Report(SyncRunSummary summary)
+            {
+                var report = new SyncApplyReport { Summary = summary, BackupPath = guard.BackupPath };
+                // A deferred run stopped before seeing every waiting track: the previous list stays.
+                if (audio != null && !config.DryRun && !summary.Deferred)
+                    report.ImportXmlPath = new SyncImportXml(audio.Directory, config.PathMap, needsMapping: RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+                        .Update(summary.Processed.Select(p => p.Outcome).Where(o => o.Audio == SyncAudioState.Ready));
+                return report;
+            }
         }
     }
 }
