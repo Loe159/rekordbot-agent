@@ -20,6 +20,15 @@ namespace CueGen.Sync
         public const string InvalidTrack = "Invalid track document";
         public const string PreflightRejected = "Rekordbox preflight rejected the track";
         public const string DatabaseWriteFailed = "Database write failed";
+        public const string AudioReady = "Audio file ready, import it in Rekordbox";
+        // Local JSON only, never sent to the server.
+        public const string AudioWouldDownload = "Audio file would be downloaded";
+        public const string AudioInsufficientSpace = "Not enough disk space for the audio file";
+        public const string AudioConflict = "A different file already exists for this audio";
+        public const string AudioUnavailable = "Audio not available on the server";
+        public const string AudioIntegrity = "Audio download failed verification";
+        public const string AudioDownloadFailed = "Audio download failed";
+        public const string AudioUnsupportedType = "Unsupported audio type";
     }
 
     // Why a write was deferred. Printed by the CLI as deferred_reason, never sent to the server.
@@ -31,6 +40,18 @@ namespace CueGen.Sync
         public const string DatabaseUnavailable = "database_unavailable";
     }
 
+    // Set when a track is not in Rekordbox yet and --audio-dir is on. The change stays pending in every case.
+    public enum SyncAudioState
+    {
+        None,
+        // The verified file waits for a manual import. Reported to the server as skipped.
+        Ready,
+        // The download did not finish. Not reported; the next run tries again.
+        Retry,
+        // Dry run only.
+        WouldDownload
+    }
+
     // A deferred outcome is never reported: the change stays pending until Rekordbox is closed.
     public sealed class SyncTrackOutcome
     {
@@ -39,31 +60,40 @@ namespace CueGen.Sync
         public SyncResultStatus Status { get; set; }
         public string Reason { get; set; }
         public bool Changed { get; set; }
+        public SyncAudioState Audio { get; set; }
+        public string AudioPath { get; set; }
 
         internal static SyncTrackOutcome Defer(string cause) => new() { Deferred = true, DeferralReason = cause };
         internal static SyncTrackOutcome Of(SyncResultStatus status, string reason = null, bool changed = false) =>
             new() { Status = status, Reason = reason, Changed = changed };
+        internal static SyncTrackOutcome OfAudio(SyncAudioState audio, string reason, string path = null) =>
+            new() { Status = SyncResultStatus.Skipped, Reason = reason, Audio = audio, AudioPath = path };
     }
 
     internal sealed class SyncTrackRejectedException : Exception
     {
-        public SyncTrackRejectedException(SyncResultStatus status, string reason) : base(reason)
+        public SyncTrackRejectedException(SyncResultStatus status, string reason, bool notInLibrary = false) : base(reason)
         {
             Status = status;
+            NotInLibrary = notInLibrary;
         }
 
         public SyncResultStatus Status { get; }
+        // No Rekordbox track matches at all, as opposed to an ambiguous or unusable match.
+        public bool NotInLibrary { get; }
     }
 
     internal sealed class SyncTrackApplier
     {
         private readonly Workflow.WorkflowImportService importer;
         private readonly SyncWriteGuard guard;
+        private readonly SyncAudioStore audio;
 
-        public SyncTrackApplier(Workflow.WorkflowImportService importer, SyncWriteGuard guard)
+        public SyncTrackApplier(Workflow.WorkflowImportService importer, SyncWriteGuard guard, SyncAudioStore audio = null)
         {
             this.importer = importer;
             this.guard = guard;
+            this.audio = audio;
         }
 
         public SyncTrackOutcome Apply(SyncChange change, Func<SyncTrack> fetch)
@@ -90,12 +120,17 @@ namespace CueGen.Sync
 
             try
             {
-                return importer.ApplySync(guard, db => importer.PrepareSync(db, track.Track)) switch
+                return importer.ApplySync(guard, db => importer.PrepareSync(db, track.Track, audio)) switch
                 {
                     Workflow.SyncWrite.Deferred => SyncTrackOutcome.Defer(guard.Deferral),
                     Workflow.SyncWrite.Unchanged => SyncTrackOutcome.Of(SyncResultStatus.Applied),
                     _ => SyncTrackOutcome.Of(SyncResultStatus.Applied, changed: true)
                 };
+            }
+            catch (SyncTrackRejectedException e) when (e.NotInLibrary && audio != null)
+            {
+                // ApplySync has closed the database: a slow download never holds a connection or transaction.
+                return audio.Obtain(change.TrackId, track);
             }
             catch (SyncTrackRejectedException e)
             {
@@ -134,7 +169,8 @@ namespace CueGen.Workflow
         private static Exception Invalid() => new SyncTrackRejectedException(SyncResultStatus.Failed, SyncReasons.InvalidTrack);
 
         // Maps only what the server contract verifies: taxonomy genres and phrase-aligned hot cues.
-        internal Action PrepareSync(SQLiteConnection db, JObject track)
+        // With an audio store, a track missing from Rekordbox is rejected as NotInLibrary so it can be downloaded.
+        internal Action PrepareSync(SQLiteConnection db, JObject track, SyncAudioStore audio = null)
         {
             if (track["schema_version"]?.Type != JTokenType.Integer || (int)track["schema_version"] != 2)
                 throw Invalid();
@@ -181,15 +217,19 @@ namespace CueGen.Workflow
                 cues.Add(new WorkflowHotCue { Slot = slot, PositionMs = (int)position, Name = label, Color = mapping.Color, PhraseStartVerified = true });
             }
 
+            var repository = new RekordboxWorkflowRepository(db);
             if (genres.Count == 0 && cues.Count == 0)
+            {
+                if (audio != null && MatchSync(repository.GetContents(), repository.GetArtists(), track, audio).Matches.Count == 0)
+                    throw NotInLibrary();
                 throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
+            }
             var errors = new List<string>();
             validator.ValidateHotCues(cues, errors);
             if (errors.Count != 0)
                 throw Invalid();
 
-            var repository = new RekordboxWorkflowRepository(db);
-            var content = ResolveSync(repository, track);
+            var content = ResolveSync(repository, track, audio);
             var changes = new List<WorkflowImportChange>();
             string primary = null;
             if (genres.Count > 0)
@@ -220,11 +260,15 @@ namespace CueGen.Workflow
             };
         }
 
-        // Only an existing Rekordbox track whose local file has the server's audio hash is touched.
-        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track)
+        private static Exception NotInLibrary() =>
+            new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoUniqueLocalTrack, notInLibrary: true);
+
+        private static string AudioSha256(JObject track) =>
+            track.SelectToken("audio.sha256")?.Type == JTokenType.String ? (string)track.SelectToken("audio.sha256") : null;
+
+        private (WorkflowTrackIdentity Identity, List<Content> Matches) MatchSync(
+            IList<Content> contents, IList<Artist> artists, JObject track, SyncAudioStore audio)
         {
-            var contents = repository.GetContents();
-            var artists = repository.GetArtists();
             var identity = new WorkflowTrackIdentity { Isrc = track["isrc"]?.Type == JTokenType.String ? (string)track["isrc"] : null };
             List<Content> matches;
             if (!string.IsNullOrWhiteSpace(identity.Isrc))
@@ -238,11 +282,33 @@ namespace CueGen.Workflow
             {
                 identity.Title = NormalizeText(track.SelectToken("metadata.title")?.Type == JTokenType.String ? (string)track.SelectToken("metadata.title") : null);
                 identity.Artist = NormalizeText(track.SelectToken("metadata.artist")?.Type == JTokenType.String ? (string)track.SelectToken("metadata.artist") : null);
-                if (identity.Title == "" || identity.Artist == "")
+                var named = identity.Title != "" && identity.Artist != "";
+                if (!named && audio == null)
                     throw Invalid();
-                matches = contents.Where(c => NormalizeText(c.Title).Equals(identity.Title, StringComparison.OrdinalIgnoreCase)
+                matches = contents.Where(c => named && NormalizeText(c.Title).Equals(identity.Title, StringComparison.OrdinalIgnoreCase)
                     && artists.Any(a => a.ID == c.ArtistID && NormalizeText(a.Name).Equals(identity.Artist, StringComparison.OrdinalIgnoreCase))).ToList();
             }
+            if (matches.Count == 0 && audio != null)
+            {
+                var sha256 = AudioSha256(track)?.ToLowerInvariant();
+                if (!SyncClient.IsSha256(sha256))
+                    throw Invalid();
+                // A file imported without tags has no ISRC or title: recognise it by the path sync gave it.
+                var file = audio.FindVerified(sha256);
+                if (file != null)
+                    return (new WorkflowTrackIdentity(), resolver.FindByFile(file, contents, config.DatabasePath));
+            }
+            return (identity, matches);
+        }
+
+        // Only an existing Rekordbox track whose local file has the server's audio hash is touched.
+        private Content ResolveSync(RekordboxWorkflowRepository repository, JObject track, SyncAudioStore audio)
+        {
+            var contents = repository.GetContents();
+            var artists = repository.GetArtists();
+            var (identity, matches) = MatchSync(contents, artists, track, audio);
+            if (matches.Count == 0)
+                throw NotInLibrary();
             if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].FolderPath))
                 throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoUniqueLocalTrack);
 
@@ -261,7 +327,7 @@ namespace CueGen.Workflow
                 throw new SyncTrackRejectedException(SyncResultStatus.Skipped, SyncReasons.NoUniqueLocalTrack);
             }
 
-            var expected = track.SelectToken("audio.sha256")?.Type == JTokenType.String ? (string)track.SelectToken("audio.sha256") : null;
+            var expected = AudioSha256(track);
             if (string.IsNullOrWhiteSpace(expected))
                 throw Invalid();
             string digest;

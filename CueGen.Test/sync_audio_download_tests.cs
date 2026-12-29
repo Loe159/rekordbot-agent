@@ -161,19 +161,53 @@ namespace CueGen.Test
         }
 
         [Test]
-        public void CorruptDestinationIsReplacedOnlyAfterVerification()
+        public void DifferentDestinationIsNeverReplaced()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             var corrupt = Corrupt();
             File.WriteAllBytes(destination, corrupt);
 
-            var failing = new FakeHttpMessageHandler { Fallback = _ => Body(Corrupt()) };
-            Assert.Throws<AudioIntegrityException>(() => SyncClientTests.Client(failing).DownloadAudio(manifest, sha, destination));
-            Assert.That(File.ReadAllBytes(destination), Is.EqualTo(corrupt), "an unverified download never overwrites the destination");
+            var handler = new FakeHttpMessageHandler();
+            Assert.Throws<AudioDestinationConflictException>(() => SyncClientTests.Client(handler).DownloadAudio(manifest, sha, destination));
+            Assert.That(File.ReadAllBytes(destination), Is.EqualTo(corrupt));
+            Assert.That(handler.Requests, Is.Empty);
+        }
 
-            var working = new FakeHttpMessageHandler().Enqueue(_ => Body(bytes));
-            SyncClientTests.Client(working).DownloadAudio(manifest, sha, destination);
+        [Test]
+        public void FileAppearingDuringTheDownloadIsKept()
+        {
+            var handler = new FakeHttpMessageHandler().Enqueue(_ =>
+            {
+                File.WriteAllText(destination, "mine");
+                return Body(bytes);
+            });
+            Assert.Throws<AudioDestinationConflictException>(() => SyncClientTests.Client(handler).DownloadAudio(manifest, sha, destination));
+            Assert.That(File.ReadAllText(destination), Is.EqualTo("mine"));
+        }
+
+        [Test]
+        public void CompletePartIsPromotedWithoutARequest()
+        {
+            SeedPart(bytes.Length);
+            var handler = new FakeHttpMessageHandler();
+            Assert.That(SyncClientTests.Client(handler).DownloadAudio(manifest, sha, destination), Is.EqualTo(AudioDownloadOutcome.Resumed));
             Assert.That(File.ReadAllBytes(destination), Is.EqualTo(bytes));
+            Assert.That(handler.Requests, Is.Empty);
+        }
+
+        [Test]
+        public void InsufficientSpaceKeepsThePartAndCountsOnlyTheRest()
+        {
+            SeedPart(50_000);
+            var handler = new FakeHttpMessageHandler().Enqueue(FakeHttpMessageHandler.RangedFile(bytes, sha));
+            var client = SyncClientTests.Client(handler);
+            client.FreeSpace = _ => SyncClient.DiskSpaceMargin + 149_999;
+            Assert.Throws<InsufficientDiskSpaceException>(() => client.DownloadAudio(manifest, sha, destination));
+            Assert.That(new FileInfo(PartPath).Length, Is.EqualTo(50_000));
+            Assert.That(handler.Requests, Is.Empty);
+
+            client.FreeSpace = _ => SyncClient.DiskSpaceMargin + 150_000;
+            Assert.That(client.DownloadAudio(manifest, sha, destination), Is.EqualTo(AudioDownloadOutcome.Resumed));
         }
 
         [Test]

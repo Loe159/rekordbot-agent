@@ -82,4 +82,22 @@ namespace CueGen.Sync
         {
         }
     }
+
+    /// <summary>
+    /// Raised when the download destination already holds something else. It is never overwritten.
+    /// </summary>
+    public sealed class AudioDestinationConflictException : Exception
+    {
+        public AudioDestinationConflictException(string path) : base($"A different file already exists at {path}")
+        {
+        }
+    }
+
+    public sealed class InsufficientDiskSpaceException : Exception
+    {
+        public InsufficientDiskSpaceException(long required, long available)
+            : base($"The audio download needs {required} free bytes but only {available} are available")
+        {
+        }
+    }
 }

@@ -34,6 +34,7 @@ namespace CueGen.Console
         string AgentTokenFile;
         string SyncStatePath;
         int SyncRetain = 5;
+        string AudioDir;
 
         static int Main(string[] args)
         {
@@ -86,6 +87,7 @@ namespace CueGen.Console
                         { "preserve-workflow-placements", "Update workflow B/F/H while preserving other existing managed Hot Cues and all Memory Cues", v => program.Config.PreserveWorkflowPlacements = v != null },
                         { "sync", "Pull validated tracks from the Rekordbot server and apply verified genres and Hot Cues to matching tracks in --db (backs up the database first, defers while Rekordbox runs; exit code 3 = work left for the next run). With --dryrun, only lists changes and planned outcomes", v => program.Sync = v != null },
                         { "sync-retain=", "Number of automatic pre-sync database backups to keep for --sync (default is 5)", (int v) => program.SyncRetain = v },
+                        { "audio-dir=", "Folder where --sync downloads the server's audio for validated tracks that are not in Rekordbox yet, ready for a manual import (default is disabled)", v => program.AudioDir = v },
                         { "server-url=", "Rekordbot server base URL for --sync (overrides REKORDBOT_SERVER_URL)", v => program.ServerUrl = v },
                         { "agent-token-file=", "File containing the agent token for --sync (overrides REKORDBOT_AGENT_TOKEN)", v => program.AgentTokenFile = v },
                         { "sync-state=", "Sync cursor state file for --sync (overrides REKORDBOT_SYNC_STATE)", v => program.SyncStatePath = v },
@@ -205,6 +207,12 @@ namespace CueGen.Console
                 if (program.Sync)
                     return program.RunSync();
 
+                if (program.AudioDir != null)
+                {
+                    Log.Error("--audio-dir only works with --sync");
+                    return 1;
+                }
+
                 if (program.RekordboxReport)
                     program.Config.DryRun = true;
 
@@ -229,6 +237,12 @@ namespace CueGen.Console
             if (SyncRetain < 1)
             {
                 Log.Error("--sync-retain must be at least 1");
+                return 1;
+            }
+
+            if (AudioDir != null && string.IsNullOrWhiteSpace(AudioDir))
+            {
+                Log.Error("--audio-dir needs a folder");
                 return 1;
             }
 
@@ -264,7 +278,7 @@ namespace CueGen.Console
                 }
 
                 var taxonomy = string.IsNullOrWhiteSpace(TaxonomyPath) ? null : WorkflowTaxonomy.Load(TaxonomyPath);
-                var report = SyncApply.Run(Config, options, SyncRetain, taxonomy);
+                var report = SyncApply.Run(Config, options, SyncRetain, taxonomy, AudioDir);
                 var summary = report.Summary;
                 System.Console.Out.WriteLine(JsonConvert.SerializeObject(SyncOutput(report), Formatting.Indented));
                 if (Config.DryRun)
@@ -312,23 +326,27 @@ namespace CueGen.Console
                         track_id = p.TrackId,
                         change = p.Change,
                         revision = p.Revision,
-                        outcome = p.Outcome.Deferred ? "would-defer" : "would-" + StatusVerb(p.Outcome.Status),
+                        outcome = PlannedOutcome(p.Outcome),
                         changed = p.Outcome.Changed,
                         reason = p.Outcome.Reason,
+                        audio_path = p.Outcome.AudioPath,
                         deferred_reason = p.Outcome.DeferralReason
                     })
                 };
 
             var done = summary.Processed.Where(p => !p.Outcome.Deferred).ToList();
+            var final = done.Where(p => p.Outcome.Audio != SyncAudioState.Retry).ToList();
             return new
             {
                 dry_run = false,
                 restarted = summary.Restarted,
                 until = summary.Until,
                 changes,
-                applied = done.Count(p => p.Outcome.Status == SyncResultStatus.Applied),
-                skipped = done.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
-                failed = done.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
+                applied = final.Count(p => p.Outcome.Status == SyncResultStatus.Applied),
+                skipped = final.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
+                failed = final.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
+                ready_to_import = summary.ReadyToImport,
+                retry = summary.Retry,
                 deferred = summary.Deferred,
                 deferred_reason = summary.DeferralReason,
                 pending = summary.Pending,
@@ -338,10 +356,22 @@ namespace CueGen.Console
                 {
                     track_id = p.TrackId,
                     revision = p.Revision,
-                    status = p.Outcome.Status.ToString().ToLowerInvariant(),
+                    status = p.Outcome.Audio == SyncAudioState.Retry ? "retry" : p.Outcome.Status.ToString().ToLowerInvariant(),
                     changed = p.Outcome.Changed,
-                    reason = p.Outcome.Reason
+                    reason = p.Outcome.Reason,
+                    audio_path = p.Outcome.AudioPath
                 })
+            };
+        }
+
+        static string PlannedOutcome(SyncTrackOutcome outcome)
+        {
+            if (outcome.Deferred) return "would-defer";
+            return outcome.Audio switch
+            {
+                SyncAudioState.WouldDownload => "would-download",
+                SyncAudioState.Retry => "would-retry",
+                _ => "would-" + StatusVerb(outcome.Status)
             };
         }
 

@@ -1,0 +1,355 @@
+using CueGen.Sync;
+using CueGen.Workflow;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using SQLite;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+
+namespace CueGen.Test
+{
+    /// <summary>
+    /// --audio-dir runs against a fake server, a copied fixture database and a temporary audio folder.
+    /// Every Run() is a fresh process, as in <see cref="SyncApplyServiceTests"/>.
+    /// </summary>
+    public class SyncAudioDirTests
+    {
+        private const string Id = "21372204";
+        private const string Isrc = "USABC1234567";
+        private const string AbcSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        private const string FileName = "Some Artist - Some Title [ba7816bf8f01].mp3";
+        private static readonly string RA = new string('a', 40), RB = new string('b', 40);
+        private static readonly byte[] Abc = Encoding.ASCII.GetBytes("abc");
+
+        private string dir, path, statePath, audioDir;
+        private Config config;
+        private FakeHttpMessageHandler http;
+        private Dictionary<string, string> feed;
+        private int cursor;
+        private JObject track;
+        private JObject audioInfo;
+        private Func<HttpRequestMessage, HttpResponseMessage> audio;
+        private Func<HttpResponseMessage> manifest;
+        private Func<string, long?> freeSpace;
+        private readonly List<JObject> reports = new List<JObject>();
+
+        private string FilePath => Path.Combine(audioDir, FileName);
+        private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
+        private string[] Backups() => Directory.GetFiles(dir, "*.sync-backup.*");
+        private string[] AudioRequests() => http.Requests.Where(r => r.Uri.AbsolutePath.StartsWith("/api/v1/audio/"))
+            .Select(r => r.Uri.AbsolutePath).ToArray();
+
+        [SetUp]
+        public void Setup()
+        {
+            dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            path = Path.Combine(dir, "master.db");
+            statePath = Path.Combine(dir, "state", "sync-state.json");
+            audioDir = Path.Combine(dir, "music");
+            File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), path);
+            LocalUsnFixture.AddCounter(path);
+            config = new Config { DatabasePath = path, UseSqlCipher = false };
+            using (var db = Open())
+            {
+                db.CreateTable<Genre>();
+                db.CreateTable<Artist>();
+                db.Execute("UPDATE djmdContent SET GenreID=NULL WHERE ID=?", Id);
+            }
+            cursor = 0;
+            reports.Clear();
+            feed = new Dictionary<string, string> { ["x"] = RA };
+            track = JObject.Parse("{schema_version:2,id:'x',isrc:'" + Isrc + "',metadata:{title:'Some Title',artist:'Some Artist'},audio:{sha256:'"
+                + AbcSha256 + "'},genres:['House'],hot_cues:[{slot:'A',position_ms:1000}],"
+                + "phrases:[{id:'p1',type:'intro',start_ms:1000,end_ms:9000}]}");
+            audioInfo = JObject.Parse("{sha256:'" + AbcSha256 + "',size_bytes:3,content_type:'audio/mpeg',available:true}");
+            audio = FakeHttpMessageHandler.RangedFile(Abc, AbcSha256);
+            manifest = () => FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"sha256\":\"" + AbcSha256
+                + "\",\"size_bytes\":3,\"content_type\":\"audio/mpeg\",\"url\":\"/api/v1/audio/" + AbcSha256 + "\"}");
+            freeSpace = _ => null;
+            http = new FakeHttpMessageHandler { Fallback = Route };
+        }
+
+        [TearDown]
+        public void Cleanup() => Directory.Delete(dir, true);
+
+        // The feed is consumed by one pass: a run with a cursor sees nothing new.
+        private HttpResponseMessage Route(HttpRequestMessage request)
+        {
+            var route = request.RequestUri.AbsolutePath;
+            if (route == "/api/v1/sync/changes")
+            {
+                var items = request.RequestUri.Query.Contains("cursor=") ? new Dictionary<string, string>() : feed;
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, new JObject
+                {
+                    ["changes"] = new JArray(items.Select(i => new JObject { ["track_id"] = i.Key, ["change"] = "upsert", ["revision"] = i.Value })),
+                    ["since"] = null,
+                    ["until"] = "u",
+                    ["has_more"] = false,
+                    ["next_cursor"] = "c" + ++cursor
+                }.ToString());
+            }
+            if (route.StartsWith("/api/v1/sync/tracks/"))
+            {
+                var id = route.Substring("/api/v1/sync/tracks/".Length);
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK,
+                    new JObject { ["revision"] = feed[id], ["track"] = track, ["audio"] = audioInfo }.ToString());
+            }
+            if (route == "/api/v1/sync/results")
+            {
+                reports.Add(JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult()));
+                return FakeHttpMessageHandler.Json(HttpStatusCode.Created, "{}");
+            }
+            if (route == "/api/v1/audio/" + AbcSha256 + "/manifest")
+                return manifest();
+            if (route == "/api/v1/audio/" + AbcSha256)
+                return audio(request);
+            throw new InvalidOperationException("Unexpected request " + request.RequestUri);
+        }
+
+        private SyncRunSummary Run(bool download = true)
+        {
+            var client = SyncClientTests.Client(http);
+            client.FreeSpace = freeSpace;
+            var serverUrl = SyncClientTests.Options().ServerUrl;
+            var guard = new SyncWriteGuard(path, isRunning: () => false, dryRun: config.DryRun);
+            var store = download ? new SyncAudioStore(client, audioDir, config.DryRun) : null;
+            var applier = new SyncTrackApplier(new WorkflowImportService(config), guard, store);
+            using var journal = new SyncJournal(statePath, path, serverUrl, config.DryRun);
+            return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal,
+                c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: store?.Directory).Run();
+        }
+
+        // What Rekordbox does when the user drops the file in it.
+        private void Import(string folderPath, string isrc)
+        {
+            using var db = Open();
+            db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC=? WHERE ID=?", folderPath, isrc, Id);
+        }
+
+        private bool HasHouse()
+        {
+            using var db = Open();
+            return new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, WorkflowTaxonomy.LoadDefault().Categories.Genres).Contains("House");
+        }
+
+        private int HotCues()
+        {
+            using var db = Open();
+            return db.ExecuteScalar<int>("SELECT count(*) FROM djmdCue WHERE ContentID=? AND Kind=1 AND InMsec=1000", Id);
+        }
+
+        private static SyncTrackOutcome Outcome(SyncRunSummary summary) => summary.Processed.Single().Outcome;
+
+        private void AssertRetry(SyncRunSummary summary, string reason)
+        {
+            Assert.That(Outcome(summary).Audio, Is.EqualTo(SyncAudioState.Retry));
+            Assert.That(Outcome(summary).Reason, Is.EqualTo(reason));
+            Assert.That(summary.Retry, Is.EqualTo(1));
+            Assert.That(summary.Pending, Is.EqualTo(1));
+            Assert.That(reports, Is.Empty, "a retry stays local");
+        }
+
+        [Test]
+        public void DownloadsThenAppliesAfterTheManualImportWithoutANewRevision()
+        {
+            var database = File.ReadAllBytes(path);
+            var ready = Run();
+
+            Assert.That(File.ReadAllBytes(FilePath), Is.EqualTo(Abc));
+            Assert.That(Directory.GetFileSystemEntries(audioDir), Is.EqualTo(new[] { FilePath }));
+            Assert.That(Outcome(ready).Audio, Is.EqualTo(SyncAudioState.Ready));
+            Assert.That(Outcome(ready).AudioPath, Is.EqualTo(FilePath));
+            Assert.That(ready.ReadyToImport, Is.EqualTo(1));
+            Assert.That(ready.Pending, Is.Zero);
+            Assert.That((string)reports.Single()["status"], Is.EqualTo("skipped"));
+            Assert.That((string)reports.Single()["reason"], Is.EqualTo(SyncReasons.AudioReady));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(database), "a download never writes to Rekordbox");
+            Assert.That(Backups(), Is.Empty);
+
+            // Still waiting: same report, no second download.
+            Assert.That(Run().ReadyToImport, Is.EqualTo(1));
+            Assert.That(AudioRequests().Length, Is.EqualTo(2), "one manifest and one file");
+            Assert.That((string)reports[1]["operation_id"], Is.EqualTo((string)reports[0]["operation_id"]));
+
+            Import(FilePath, Isrc);
+            var applied = Run();
+            Assert.That(Outcome(applied).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(Outcome(applied).Changed, Is.True);
+            Assert.That(HasHouse(), Is.True);
+            Assert.That(HotCues(), Is.EqualTo(1));
+            Assert.That((string)reports.Last()["status"], Is.EqualTo("applied"));
+
+            Assert.That(Run().Processed, Is.Empty);
+            Assert.That(Backups().Length, Is.EqualTo(1));
+            Assert.That(HotCues(), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void UntaggedImportIsRecognisedByItsMappedPath()
+        {
+            Run();
+            config.PathMap = WorkflowPathMap.Parse("Z:=" + dir, "test");
+            Import("Z:/music/" + FileName, null);
+
+            Assert.That(Outcome(Run()).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(HasHouse(), Is.True);
+        }
+
+        [Test]
+        public void WithoutTheOptionNothingIsDownloadedAndTurningItOnLaterReconsidersTheTrack()
+        {
+            var off = Run(download: false);
+            Assert.That(Outcome(off).Reason, Is.EqualTo(SyncReasons.NoUniqueLocalTrack));
+            Assert.That(AudioRequests(), Is.Empty);
+            Assert.That(Directory.Exists(audioDir), Is.False);
+            var journal = Directory.GetFiles(Path.GetDirectoryName(statePath), "*.journal.json").Single();
+            Assert.That(File.ReadAllText(journal), Does.Not.Contain("audio_dir"), "same journal as before the option existed");
+
+            Assert.That(Run().ReadyToImport, Is.EqualTo(1));
+            Assert.That(File.Exists(FilePath), Is.True);
+        }
+
+        [Test]
+        public void InterruptedDownloadResumesUnderItsFirstNameEvenWhenTheTitleChanges()
+        {
+            Directory.CreateDirectory(audioDir);
+            File.WriteAllText(FilePath + ".part", "ab");
+            track["metadata"]["title"] = "Renamed";
+
+            Assert.That(Outcome(Run()).AudioPath, Is.EqualTo(FilePath));
+            Assert.That(http.Requests.Single(r => r.Uri.AbsolutePath.EndsWith(AbcSha256)).Range, Is.EqualTo("bytes=2-"));
+            Assert.That(Directory.GetFiles(audioDir), Is.EqualTo(new[] { FilePath }));
+
+            track["metadata"]["title"] = "Renamed again";
+            Assert.That(Outcome(Run()).AudioPath, Is.EqualTo(FilePath));
+            Assert.That(AudioRequests().Length, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void DifferentExistingFileIsNeverOverwritten()
+        {
+            Directory.CreateDirectory(audioDir);
+            File.WriteAllText(FilePath, "mine");
+
+            AssertRetry(Run(), SyncReasons.AudioConflict);
+            Assert.That(File.ReadAllText(FilePath), Is.EqualTo("mine"));
+            Assert.That(Directory.GetFiles(audioDir), Is.EqualTo(new[] { FilePath }));
+            Assert.That(AudioRequests(), Is.Empty);
+        }
+
+        [Test]
+        public void FullDiskKeepsTheTrackForTheNextRun()
+        {
+            freeSpace = _ => SyncClient.DiskSpaceMargin + 2;
+            AssertRetry(Run(), SyncReasons.AudioInsufficientSpace);
+            Assert.That(Directory.GetFiles(audioDir), Is.Empty);
+            Assert.That(AudioRequests().Any(r => r.EndsWith(AbcSha256)), Is.False);
+
+            freeSpace = _ => SyncClient.DiskSpaceMargin + 3;
+            Assert.That(Run().ReadyToImport, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ServerFailuresAreRetriedButARefusedTokenAbortsTheRun()
+        {
+            audio = _ => FakeHttpMessageHandler.Envelope(HttpStatusCode.InternalServerError, "oops", "error", "r");
+            AssertRetry(Run(), SyncReasons.AudioDownloadFailed);
+            audio = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("xyz") };
+            AssertRetry(Run(), SyncReasons.AudioIntegrity);
+            Assert.That(Directory.GetFiles(audioDir), Is.Empty);
+            manifest = () => FakeHttpMessageHandler.Envelope(HttpStatusCode.NotFound, "audio_not_found", "error", "r");
+            AssertRetry(Run(), SyncReasons.AudioUnavailable);
+            manifest = () => FakeHttpMessageHandler.Envelope(HttpStatusCode.Forbidden, "forbidden", "error", "r");
+            Assert.Throws<SyncApiException>(() => Run());
+            Assert.That(reports, Is.Empty);
+        }
+
+        [Test]
+        public void OneFailedDownloadDoesNotStopTheOtherTracks()
+        {
+            feed["y"] = RB;
+            var calls = 0;
+            var working = manifest;
+            manifest = () => ++calls == 1 ? FakeHttpMessageHandler.Envelope(HttpStatusCode.InternalServerError, "oops", "error", "r") : working();
+
+            var summary = Run();
+            Assert.That(summary.Retry, Is.EqualTo(1));
+            Assert.That(summary.ReadyToImport, Is.EqualTo(1));
+            Assert.That(summary.Pending, Is.EqualTo(1));
+            Assert.That(reports.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void DryRunPlansTheDownloadWithoutRequestingOrWritingIt()
+        {
+            config.DryRun = true;
+            var summary = Run();
+            Assert.That(Outcome(summary).Audio, Is.EqualTo(SyncAudioState.WouldDownload));
+            Assert.That(Outcome(summary).AudioPath, Is.EqualTo(FilePath));
+            Assert.That(AudioRequests(), Is.Empty);
+            Assert.That(reports, Is.Empty);
+            Assert.That(Directory.GetFileSystemEntries(dir), Is.EqualTo(new[] { path }));
+        }
+
+        [Test]
+        public void TrackInRekordboxWithOtherAudioIsNotDownloaded()
+        {
+            var local = Path.Combine(dir, "local.mp3");
+            File.WriteAllText(local, "other");
+            Import(local, Isrc);
+            Assert.That(Outcome(Run()).Reason, Is.EqualTo(SyncReasons.LocalAudioMismatch));
+            Assert.That(AudioRequests(), Is.Empty);
+            Assert.That(File.ReadAllText(local), Is.EqualTo("other"));
+        }
+
+        [Test]
+        public void TrackWithoutManagedFieldsIsStillDownloaded()
+        {
+            track["genres"] = new JArray();
+            track["hot_cues"] = new JArray();
+            Assert.That(Run().ReadyToImport, Is.EqualTo(1));
+            Import(FilePath, Isrc);
+            Assert.That(Outcome(Run()).Reason, Is.EqualTo(SyncReasons.NoManagedFields));
+        }
+
+        [Test]
+        public void FailedTransactionRollsBackAndKeepsTheAudio()
+        {
+            Run();
+            Import(FilePath, Isrc);
+            using (var db = Open())
+                db.Execute("CREATE TRIGGER refuse BEFORE INSERT ON djmdCue BEGIN SELECT RAISE(ABORT, 'no'); END");
+            Assert.That(Outcome(Run()).Reason, Is.EqualTo(SyncReasons.DatabaseWriteFailed));
+            Assert.That(HasHouse(), Is.False, "genres of the same track are rolled back");
+            Assert.That(File.ReadAllBytes(FilePath), Is.EqualTo(Abc));
+        }
+
+        [TestCase("AC/DC", "What?: \"<Live>\"", "AC_DC - What__ __Live__")]
+        [TestCase("a", "../../etc/passwd", "a - _.._etc_passwd")]
+        [TestCase("..", "Title", "x")]
+        [TestCase("", "Title", "x")]
+        [TestCase("con.x", "a", "_con.x - a")]
+        [TestCase("Bj\u00f6rk", "J\u00f3ga\n", "Bj\u00f6rk - J\u00f3ga_")]
+        public void NamesAreSafeOnEveryPlatform(string artist, string title, string expected)
+        {
+            track["metadata"]["artist"] = artist;
+            track["metadata"]["title"] = title;
+            Assert.That(SyncAudioStore.FileName("x", track, AbcSha256, ".mp3"), Is.EqualTo(expected + " [ba7816bf8f01].mp3"));
+        }
+
+        [Test]
+        public void LongNamesFitTheFileSystem()
+        {
+            track["metadata"]["title"] = string.Concat(Enumerable.Repeat("\U0001F3B5", 300));
+            var name = SyncAudioStore.FileName("x", track, AbcSha256, ".flac");
+            Assert.That(Encoding.UTF8.GetByteCount(name + ".part"), Is.LessThan(255));
+            Assert.That(name, Does.Not.Contain("\uFFFD"));
+            Assert.That(Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(name)), Is.EqualTo(name), "no split surrogate");
+        }
+    }
+}
