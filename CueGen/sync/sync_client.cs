@@ -88,6 +88,30 @@ namespace CueGen.Sync
             return GetJson<AudioManifest>("api/v1/audio/" + sha256 + "/manifest");
         }
 
+        /// <summary>Open retries of current revisions, oldest first. Reading them changes nothing on the server.</summary>
+        public SyncRetriesPage GetRetries(long? after = null, int limit = 100)
+        {
+            if (after < 1)
+                throw new ArgumentOutOfRangeException(nameof(after), "after must be a positive retry id");
+            if (limit < 1 || limit > MaxPageSize)
+                throw new ArgumentOutOfRangeException(nameof(limit), $"limit must be between 1 and {MaxPageSize}");
+            return GetJson<SyncRetriesPage>("api/v1/sync/retries?" + (after == null ? string.Empty : "after=" + after + "&") + "limit=" + limit);
+        }
+
+        /// <summary>
+        /// Takes a retry for this agent token just before applying it. Claiming again with the same token,
+        /// after a crash for example, succeeds.
+        /// </summary>
+        public void ClaimRetry(long retryId)
+        {
+            if (retryId < 1)
+                throw new ArgumentOutOfRangeException(nameof(retryId), "retry id must be positive");
+            using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/retries/" + retryId + "/claim"));
+            using var response = httpClient.SendAsync(request).GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw SyncApiException.FromResponse(response, response.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        }
+
         public SyncReportResponse ReportResult(SyncResultRequest result)
         {
             if (result == null)
@@ -102,6 +126,8 @@ namespace CueGen.Sync
                 throw new ArgumentException($"A skipped or failed result needs a reason of 1-{MaxReasonLength} characters", nameof(result));
             if (result.Reason != null && result.Reason.Length > MaxReasonLength)
                 throw new ArgumentException($"reason must be at most {MaxReasonLength} characters", nameof(result));
+            if (result.RetryId < 1)
+                throw new ArgumentException("retry_id must be positive", nameof(result));
 
             using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/results"));
             request.Content = new StringContent(JsonConvert.SerializeObject(result), Encoding.UTF8, "application/json");
@@ -146,12 +172,15 @@ namespace CueGen.Sync
 
         /// <summary>
         /// Deterministic operation id: retrying the same report after a crash replays it (200)
-        /// instead of conflicting (409).
+        /// instead of conflicting (409). A retry is a new operation even when it ends the same way, so its
+        /// id is part of the input; without one the id is the same as before retries existed.
         /// </summary>
-        public static string OperationId(string trackId, string revision, SyncResultStatus status, string reason)
+        public static string OperationId(string trackId, string revision, SyncResultStatus status, string reason, long? retryId = null)
         {
             var statusText = status.ToString().ToLowerInvariant();
             var input = string.Join("\n", trackId ?? string.Empty, revision ?? string.Empty, statusText, reason ?? string.Empty);
+            if (retryId != null)
+                input += "\nretry=" + retryId;
             using var sha = SHA256.Create();
             return "op_" + ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(input))).Substring(0, 40);
         }

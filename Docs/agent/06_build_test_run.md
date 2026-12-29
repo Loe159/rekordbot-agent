@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 364 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 398 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -150,6 +150,12 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
 - Before the first change of a run, `master.db` is copied to `master.db.sync-backup.<timestamp>.<guid>.db`, verified by size and sha256; only the newest `--sync-retain` (default 5, minimum 1) such backups of that database are kept. A run with nothing to change makes no backup.
 - Each track is written in its own transaction. Outcomes per track: `applied` (changed or already matching), `skipped` (nothing representable, no unique local match, audio mismatch, deletion), `failed` (invalid track, preflight rejected, constraint violation, or validated cues not applied). Results are reported with a deterministic `operation_id`. A partially applied track reports `failed` with the reason `N validated cue(s) not applied: …`; the JSON then also carries `incomplete` (such tracks stay queued and are retried on the next run without a new revision, but they do not count as `pending` and keep the exit code at 0) and an `unapplied` array per result (`id`, `kind`, `slot`, `position_ms`, `reason` — `manual_cue_conflict`, `memory_cue_limit` or `outside_track`). The dry run lists the same `unapplied` array on each `planned` entry.
   - `skipped` with `Partially applied. Not written: …` means some values reached Rekordbox and the agent cannot represent the rest (an unmapped tag or an unknown genre); it is not retried, and the `changed` flag still says whether the database was modified. Extend the mapping table (and bump its `version`) to write more of them: a new version re-reads the feed once, so tracks already applied are reconsidered.
+- Retries: a `failed` or `skipped` track is not processed again by itself. When the owner asks the server to retry it, the next real run claims that request, processes the same revision again and reports the result with its `retry_id`. No edit of the track is needed.
+  - Pending changes go first, then retries, oldest first. A retry never replaces another waiting change of the same track, and a retry the server no longer grants is left out.
+  - With Rekordbox open the retry is not claimed and waits. An unfinished retry (deferred, or download to try again) stays open on the server and counts in `pending`.
+  - JSON: each `planned` and `results` entry has a `retry_id`, `null` for an ordinary change. A dry run with `--db` lists the retries it would process but never claims or reports them.
+  - With a server that has no retries, or cannot list them right now, the run logs a warning and handles the ordinary changes.
+  - Give each machine its own agent token: the server lets the same token claim a retry twice, so a restart can resume it.
 - Exit codes: 0 when nothing is left, 3 when work is left for the next run (Rekordbox running, `-wal`/`-shm`/`-journal` sidecars, busy database, or unacknowledged reports), 1 on error (bad options, server error, unreadable database). The JSON summary on stdout never contains the token.
 - `deferred_reason` in the JSON says why a run deferred (`null` otherwise; the dry run also gives it per `planned` track). It is local output, never sent to the server:
   - `rekordbox_running`: a Rekordbox process is running. Quit it and run again.

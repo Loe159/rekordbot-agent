@@ -13,6 +13,8 @@ namespace CueGen.Sync
         public string TrackId { get; set; }
         public string Change { get; set; }
         public string Revision { get; set; }
+        // The owner's retry request answered by this change, null for a change from the feed.
+        public long? RetryId { get; set; }
         public SyncTrackOutcome Outcome { get; set; }
     }
 
@@ -36,20 +38,36 @@ namespace CueGen.Sync
 
     /// <summary>
     /// One incremental sync run: report stored results, read the change feed into the journal, then apply
-    /// pending revisions one by one. The journal is saved before the cursor so a crash replays instead of
-    /// skipping, and every result is saved before it is reported so a lost acknowledgement is retried
-    /// with the same operation id.
+    /// pending revisions and the retries the owner requested one by one. The journal is saved before the
+    /// cursor so a crash replays instead of skipping, and every result is saved before it is reported so a
+    /// lost acknowledgement is retried with the same operation id.
     /// </summary>
     internal sealed class SyncApplyService
     {
         private static readonly Logger Log = LogManager.GetCurrentClassLogger();
         private const string TrackNotFound = "track_not_found";
         private const string RevisionNotFound = "revision_not_found";
+        private const string RetryNotFound = "retry_not_found";
+        private const string RetryMismatch = "retry_mismatch";
+        private static readonly string[] RefusedClaims = { "retry_claimed", "retry_superseded", "retry_closed", RetryNotFound };
+
+        private sealed class WorkItem
+        {
+            public SyncChange Change { get; set; }
+            // False for a retry of a revision the journal no longer holds: the server alone keeps it open.
+            public bool Queued { get; set; }
+            public long? RetryId { get; set; }
+        }
+
+        private sealed class RetryRefusedException : Exception
+        {
+        }
 
         private readonly SyncClient client;
         private readonly SyncStateStore store;
         private readonly SyncJournal journal;
-        private readonly Func<SyncChange, SyncTrackOutcome> apply;
+        // The action must run just before the track is fetched, once the database is known to be writable.
+        private readonly Func<SyncChange, Action, SyncTrackOutcome> apply;
         private readonly int pageSize;
         private readonly string audioDir;
         private readonly string mappingVersion;
@@ -57,7 +75,7 @@ namespace CueGen.Sync
         private readonly HashSet<SyncResultRequest> missingTargets = new HashSet<SyncResultRequest>();
 
         public SyncApplyService(SyncClient client, SyncStateStore store, SyncJournal journal,
-            Func<SyncChange, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null, string mappingVersion = null)
+            Func<SyncChange, Action, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null, string mappingVersion = null)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.store = store ?? throw new ArgumentNullException(nameof(store));
@@ -107,12 +125,20 @@ namespace CueGen.Sync
             if (!journal.DryRun)
                 store.SaveCursor(pass.NextCursor);
 
-            foreach (var change in state.Pending.ToArray())
+            var work = PlanWork();
+            var openRetries = work.Count(w => !w.Queued);
+            foreach (var item in work)
             {
+                var change = item.Change;
                 SyncTrackOutcome outcome;
                 try
                 {
-                    outcome = apply(change);
+                    outcome = apply(change, () => Claim(item));
+                }
+                catch (RetryRefusedException)
+                {
+                    openRetries--;
+                    continue;
                 }
                 catch (SyncApiException e) when (e.StatusCode == HttpStatusCode.NotFound)
                 {
@@ -120,7 +146,7 @@ namespace CueGen.Sync
                     Log.Warn("Track {0} revision {1} is not on the server ({2}); keeping it pending", change.TrackId, change.Revision, e.Code);
                     continue;
                 }
-                summary.Processed.Add(new SyncPlannedChange { TrackId = change.TrackId, Change = change.Change, Revision = change.Revision, Outcome = outcome });
+                summary.Processed.Add(new SyncPlannedChange { TrackId = change.TrackId, Change = change.Change, Revision = change.Revision, RetryId = item.RetryId, Outcome = outcome });
 
                 if (outcome.Deferred)
                 {
@@ -142,9 +168,14 @@ namespace CueGen.Sync
 
                 // A ready track stays pending: the run after its manual import applies it without a new revision.
                 // An incomplete track stays pending too: the next run retries the cues a manual cue blocks.
+                // Reporting closes a retry, so its follow-up moves to the journal in the same save.
                 if (outcome.Audio != SyncAudioState.Ready && outcome.Unapplied == null)
                     state.Pending.Remove(change);
-                var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason);
+                else if (!item.Queued)
+                    journal.Enqueue(change);
+                if (!item.Queued)
+                    openRetries--;
+                var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason, item.RetryId);
                 if (state.Results.All(r => r.OperationId != operationId))
                     state.Results.Add(new SyncResultRequest
                     {
@@ -152,15 +183,98 @@ namespace CueGen.Sync
                         TrackId = change.TrackId,
                         Revision = change.Revision,
                         Status = outcome.Status,
-                        Reason = outcome.Reason
+                        Reason = outcome.Reason,
+                        RetryId = item.RetryId
                     });
                 journal.Save();
                 Flush();
             }
 
-            summary.Pending = state.Pending.Count - summary.ReadyToImport - summary.Incomplete;
+            summary.Pending = state.Pending.Count + openRetries - summary.ReadyToImport - summary.Incomplete;
             summary.Unacknowledged = state.Results.Count;
             return summary;
+        }
+
+        /// <summary>Pending changes first, then the open retries; a track is processed at most once per run.</summary>
+        private List<WorkItem> PlanWork()
+        {
+            var state = journal.State;
+            var work = state.Pending.Select(c => new WorkItem { Change = c, Queued = true }).ToList();
+            foreach (var retry in ListRetries())
+            {
+                // Already processed: only the acknowledgement is missing.
+                if (state.Results.Any(r => r.RetryId == retry.Id))
+                    continue;
+                var known = work.FirstOrDefault(w => w.Change.TrackId == retry.TrackId);
+                if (known == null)
+                    work.Add(new WorkItem
+                    {
+                        Change = new SyncChange { TrackId = retry.TrackId, Change = SyncChangeKind.Upsert, Revision = retry.Revision },
+                        RetryId = retry.Id
+                    });
+                else if (known.Change.Revision == retry.Revision && known.Change.Change == SyncChangeKind.Upsert)
+                    known.RetryId = retry.Id;
+                else
+                    Log.Info("Retry {0} of track {1} is left alone: another change of this track is waiting", retry.Id, retry.TrackId);
+            }
+            return work;
+        }
+
+        private List<SyncRetry> ListRetries()
+        {
+            var retries = new List<SyncRetry>();
+            try
+            {
+                long? after = null;
+                while (true)
+                {
+                    var page = client.GetRetries(after, pageSize)?.Retries ?? new List<SyncRetry>();
+                    retries.AddRange(page);
+                    if (page.Count < pageSize || page[^1].Id <= (after ?? 0))
+                        return retries;
+                    after = page[^1].Id;
+                }
+            }
+            catch (Exception e) when (IsTransient(e) || e is SyncApiException { StatusCode: HttpStatusCode.NotFound })
+            {
+                // An older server has no retries, and an open one waits on the server: normal changes go on.
+                Log.Warn("The requested retries could not be listed ({0}); continuing without the missing ones", e.Message);
+                return retries;
+            }
+        }
+
+        private void Claim(WorkItem item)
+        {
+            if (item.RetryId == null || journal.DryRun)
+                return;
+            try
+            {
+                client.ClaimRetry(item.RetryId.Value);
+                Log.Info("Retrying track {0} revision {1} (retry {2})", item.Change.TrackId, item.Change.Revision, item.RetryId);
+            }
+            catch (SyncApiException e) when (RefusedClaims.Contains(e.Code))
+            {
+                Log.Info("Retry {0} of track {1} was not granted ({2})", item.RetryId, item.Change.TrackId, e.Code);
+                if (!item.Queued)
+                    throw new RetryRefusedException();
+                item.RetryId = null;
+            }
+        }
+
+        private void Report(SyncResultRequest result)
+        {
+            try
+            {
+                client.ReportResult(result);
+            }
+            catch (SyncApiException e) when (result.RetryId != null && (e.Code == RetryNotFound || e.Code == RetryMismatch))
+            {
+                // The result itself is still true: send it as an ordinary one instead of failing every run.
+                Log.Warn("The server does not accept retry {0} ({1}); reporting track {2} without it", result.RetryId, e.Code, result.TrackId);
+                result.RetryId = null;
+                journal.Save();
+                client.ReportResult(result);
+            }
         }
 
         private void Flush()
@@ -174,7 +288,7 @@ namespace CueGen.Sync
                     continue;
                 try
                 {
-                    client.ReportResult(result);
+                    Report(result);
                 }
                 catch (SyncApiException e) when (e.StatusCode == HttpStatusCode.NotFound && (e.Code == TrackNotFound || e.Code == RevisionNotFound))
                 {

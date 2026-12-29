@@ -334,6 +334,7 @@ namespace CueGen.Console
                         track_id = p.TrackId,
                         change = p.Change,
                         revision = p.Revision,
+                        retry_id = p.RetryId,
                         outcome = PlannedOutcome(p.Outcome),
                         changed = p.Outcome.Changed,
                         reason = p.Outcome.Reason,
@@ -367,6 +368,7 @@ namespace CueGen.Console
                 {
                     track_id = p.TrackId,
                     revision = p.Revision,
+                    retry_id = p.RetryId,
                     status = p.Outcome.Audio == SyncAudioState.Retry ? "retry" : p.Outcome.Status.ToString().ToLowerInvariant(),
                     changed = p.Outcome.Changed,
                     reason = p.Outcome.Reason,

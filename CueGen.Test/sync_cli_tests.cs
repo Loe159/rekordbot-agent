@@ -278,6 +278,27 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void RetryIsShownAndAnUnfinishedOneExitsWithWorkLeft()
+        {
+            server.OffersRetry = true;
+            var planned = Sync(0, "--dryrun")["planned"].Single();
+            Assert.That((long)planned["retry_id"], Is.EqualTo(7));
+            Assert.That((string)planned["outcome"], Is.EqualTo("would-apply"));
+
+            server.Isrc = "USZZZ7654321"; // not in the database
+            server.AudioFails = true;
+            var unfinished = Sync(3, "--audio-dir=" + Path.Combine(dir, "audio files"));
+            Assert.That((int)unfinished["pending"], Is.EqualTo(1));
+            Assert.That(server.Reports, Is.Empty);
+
+            server.Isrc = "USABC1234567";
+            var applied = Sync(0);
+            Assert.That((int)applied["applied"], Is.EqualTo(1));
+            Assert.That((long)applied["results"].Single()["retry_id"], Is.EqualTo(7));
+            Assert.That((long)JObject.Parse(server.Reports.Single())["retry_id"], Is.EqualTo(7));
+        }
+
+        [Test]
         public void VersionPrintsTheBuildAndExits()
         {
             var version = typeof(Generator).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
@@ -407,6 +428,8 @@ namespace CueGen.Test
             public string Url { get; }
             public string Isrc { get; set; } = "USABC1234567";
             public bool AudioFails { get; set; }
+            // Replaces the change in the feed by a retry of the same revision.
+            public bool OffersRetry { get; set; }
             public string[] Reports { get { lock (reports) return reports.ToArray(); } }
 
             public FakeServer()
@@ -450,9 +473,16 @@ namespace CueGen.Test
                     case "GET /api/v1/sync/changes":
                         return (200, JObject.FromObject(new
                         {
-                            changes = new[] { new { track_id = "x", change = "upsert", revision = Revision } },
+                            changes = OffersRetry ? Array.Empty<object>() : new object[] { new { track_id = "x", change = "upsert", revision = Revision } },
                             since = (string)null, until = "u", has_more = false, next_cursor = "c1"
                         }));
+                    case "GET /api/v1/sync/retries":
+                        return (200, JObject.FromObject(new
+                        {
+                            retries = OffersRetry ? new object[] { new { id = 7, track_id = "x", revision = Revision, state = "queued" } } : Array.Empty<object>()
+                        }));
+                    case "POST /api/v1/sync/retries/7/claim" when OffersRetry:
+                        return (200, new JObject());
                     case "GET /api/v1/sync/tracks/x":
                         return (200, JObject.FromObject(new
                         {
