@@ -82,6 +82,9 @@ namespace CueGen.Sync
         public bool Changed { get; set; }
         public SyncAudioState Audio { get; set; }
         public string AudioPath { get; set; }
+        // Server metadata of a track ready to import.
+        public string Title { get; set; }
+        public string Artist { get; set; }
         // Validated cues that could not be written; the track is reported failed and retried.
         public IList<SyncUnappliedCue> Unapplied { get; set; }
 

@@ -28,6 +28,7 @@ No test in this repository touches a real Rekordbox database, a Wine prefix, or 
 | Beatgrid | ANLZ `PQTZ` (`.DAT`); `PQT2` (`.EXT`, not interpreted) | `Content.GetBeats`/`SetBeats` (`CueGen/Content.cs:168`, `:183`). `SetBeats` has no caller, rewrites `.DAT` only, in place, without backup | `BeatGridEditOnlyChangesPqtzSection`, `ExtFileKeepsUnknownPqt2SectionThroughRoundTrip` | `PQT2` would disagree with an edited `PQTZ`; do not write beatgrids until fixed |
 | Phrases | ANLZ `PSSI` (`.EXT`) | Read only: `WorkflowPhraseAnalysisReader.Read` (`CueGen/workflow/workflow_phrase_analysis_reader.cs:10`), `Content.GetAnlz` | `AnlzFixturesRoundTripByteForByte` | Rekordbox 6+ may mask `PSSI`; fixtures parse unmasked; verify on a Rekordbox 7 file |
 | Cue color | `djmdCue.Color`, `ColorTableIndex` | Write with cue sync | `workflow_hot_cue_generation_service_tests.cs` | — |
+| Add a track | Rekordbox XML library (`rekordbot-import.xml`) | Rekordbox imports it on the user's action ("Import To Collection"); no `djmdContent` insert | `sync_import_xml_tests.cs`, `sync_audio_dir_tests.cs`; sync step 6 | Not automatic; import under Wine unverified |
 | Playlists | `djmdPlaylist`, `djmdSongPlaylist`; `masterPlaylists6.xml` beside `master.db` | Write DB only: `SyncPlaylists` (`:109`) | `workflow_playlist_tests.cs`; manual step 6 | `masterPlaylists6.xml` never updated; Rekordbox may not show new playlists |
 
 ## 3. Gaps and risks for Rekordbox 7
@@ -95,6 +96,7 @@ Use a throwaway Wine prefix or a synthetic library, never the real one, with Rek
 3. Open the copy in Rekordbox 7: check the My Tag genres and Hot Cues on the matched tracks, and that manual cues, playlists and other tags are unchanged. With a track that has `musical.energy` and a mapped tag, also check the star rating (`(score + 1) / 2` stars) and the `Situation` My Tag, and that a value the mapping table does not know left nothing behind.
 4. Only if step 3 is clean: repeat once with `--write-genre` and check the Genre column; this is unverified on Rekordbox 7.
 5. Report the USN values from `--rekordbox-report` before and after: `localUpdateCount` must grow with the first sync, stay unchanged after the replay, and be at least the highest USN written by the sync. Then edit one track in Rekordbox and check that the counter continues from there.
+6. Adding a track, with one validated track missing from the copy: run `--sync --db <copy> --audio-dir <folder> --path-map Z:=/` and check that `import_xml` names the file. In Rekordbox, show the *rekordbox xml* tree, choose the file as Imported Library, and import that one track. Check that it opens with title, artist, waveform and beatgrid, and that existing tracks and playlists are unchanged. Quit and sync again: genres and cues are applied, the track appears once and leaves the list. Only then import more. If Rekordbox cannot open the location, note the path it shows.
 
 ## 6. Proof index
 

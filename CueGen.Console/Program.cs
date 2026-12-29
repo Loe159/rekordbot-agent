@@ -347,6 +347,7 @@ namespace CueGen.Console
                 skipped = final.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
                 failed = final.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
                 ready_to_import = summary.ReadyToImport,
+                import_xml = report.ImportXmlPath,
                 incomplete = summary.Incomplete,
                 retry = summary.Retry,
                 deferred = summary.Deferred,

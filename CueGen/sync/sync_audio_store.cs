@@ -78,7 +78,7 @@ namespace CueGen.Sync
                 var candidates = Candidates(sha256);
                 var present = candidates.FirstOrDefault(path => HasSha256(path, sha256));
                 if (present != null)
-                    return Ready(present);
+                    return Ready(present, track.Track);
                 if (candidates.Count > 0)
                     return Retry(trackId, SyncReasons.AudioConflict, candidates[0], candidates[0]);
                 if (track.Audio?.Available == false)
@@ -97,7 +97,7 @@ namespace CueGen.Sync
                 if (dryRun)
                     return SyncTrackOutcome.OfAudio(SyncAudioState.WouldDownload, SyncReasons.AudioWouldDownload, destination);
                 client.DownloadAudio(manifest, sha256, destination);
-                return Ready(destination);
+                return Ready(destination, track.Track);
             }
             catch (InsufficientDiskSpaceException e)
             {
@@ -129,8 +129,13 @@ namespace CueGen.Sync
             || e is IOException
             || e is UnauthorizedAccessException;
 
-        private static SyncTrackOutcome Ready(string path) =>
-            SyncTrackOutcome.OfAudio(SyncAudioState.Ready, SyncReasons.AudioReady, path);
+        private static SyncTrackOutcome Ready(string path, JObject track)
+        {
+            var outcome = SyncTrackOutcome.OfAudio(SyncAudioState.Ready, SyncReasons.AudioReady, path);
+            outcome.Title = Text(track, "metadata.title");
+            outcome.Artist = Text(track, "metadata.artist");
+            return outcome;
+        }
 
         private static SyncTrackOutcome Retry(string trackId, string reason, string detail = null, string path = null)
         {

@@ -10,6 +10,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Xml.Linq;
 
 namespace CueGen.Test
 {
@@ -122,6 +123,83 @@ namespace CueGen.Test
             using var journal = new SyncJournal(statePath, path, serverUrl, config.DryRun);
             return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal,
                 c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: store?.Directory).Run();
+        }
+
+        private string XmlPath => Path.Combine(audioDir, SyncImportXml.FileName);
+        private int Tracks() => XDocument.Load(XmlPath).Descendants("TRACK").Count();
+
+        private SyncApplyReport RunCommand(bool rekordboxRunning = false)
+        {
+            var options = SyncClientOptions.Load(name => name switch
+            {
+                SyncClientOptions.ServerUrlVariable => "http://server.test:8000",
+                SyncClientOptions.TokenVariable => "rbt_test",
+                SyncClientOptions.StatePathVariable => statePath,
+                _ => null
+            });
+            return SyncApply.Run(config, options, 5, null,
+                new HttpClient(http), () => rekordboxRunning, audioDir);
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void ListsTheTrackForRekordboxUntilItIsImported()
+        {
+            config.PathMap = WorkflowPathMap.Parse("Z:=/", "test");
+            var database = File.ReadAllBytes(path);
+            Assert.That(RunCommand().ImportXmlPath, Is.EqualTo(XmlPath));
+            var entry = XDocument.Load(XmlPath).Descendants("TRACK").Single();
+            Assert.That((string)entry.Attribute("Name"), Is.EqualTo("Some Title"));
+            Assert.That((string)entry.Attribute("Artist"), Is.EqualTo("Some Artist"));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(database), "offering a track never writes to Rekordbox");
+
+            int Rows()
+            {
+                using var db = Open();
+                return db.ExecuteScalar<int>("SELECT count(*) FROM djmdContent");
+            }
+            var rows = Rows();
+            // Rekordbox stores the drive path of the Location it was given.
+            Import(Uri.UnescapeDataString(((string)entry.Attribute("Location")).Substring("file://localhost/".Length)), null);
+
+            var applied = RunCommand();
+            Assert.That(Outcome(applied.Summary).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(HasHouse(), Is.True);
+            Assert.That(HotCues(), Is.EqualTo(1));
+            Assert.That(Rows(), Is.EqualTo(rows));
+            Assert.That(Tracks(), Is.Zero, "an imported track is no longer offered");
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void DeferredAndDryRunsKeepTheList()
+        {
+            config.PathMap = WorkflowPathMap.Parse("Z:=/", "test");
+            RunCommand();
+            var listed = File.ReadAllBytes(XmlPath);
+
+            var deferred = RunCommand(rekordboxRunning: true);
+            Assert.That(deferred.Summary.Deferred, Is.True);
+            Assert.That(deferred.ImportXmlPath, Is.Null);
+            Assert.That(File.ReadAllBytes(XmlPath), Is.EqualTo(listed));
+
+            Import(FilePath, Isrc);
+            config.DryRun = true;
+            Assert.That(RunCommand().ImportXmlPath, Is.Null);
+            Assert.That(File.ReadAllBytes(XmlPath), Is.EqualTo(listed));
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void UnwritableListDoesNotFailTheRun()
+        {
+            config.PathMap = WorkflowPathMap.Parse("Z:=/", "test");
+            Directory.CreateDirectory(XmlPath);
+            var report = RunCommand();
+            Assert.That(report.Summary.ReadyToImport, Is.EqualTo(1));
+            Assert.That(report.Summary.Unacknowledged, Is.Zero);
+            Assert.That(report.ImportXmlPath, Is.Null);
+            Assert.That(Directory.GetFiles(audioDir), Is.EqualTo(new[] { FilePath }), "no temporary file is left");
         }
 
         // What Rekordbox does when the user drops the file in it.

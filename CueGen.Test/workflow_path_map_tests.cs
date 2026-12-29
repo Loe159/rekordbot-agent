@@ -43,6 +43,32 @@ namespace CueGen.Test
             Assert.That(map.Map("Z:"), Is.EqualTo("/"));
         }
 
+        [TestCase("Z:=/", "/home/dj/a.mp3", "Z:/home/dj/a.mp3")]
+        [TestCase("Z:=/;C:=" + Prefix, Prefix + "/users/a.mp3", "C:/users/a.mp3")]
+        [TestCase("Z:=/;C:=" + Prefix, "/music/a.mp3", "Z:/music/a.mp3")]
+        [TestCase("Z:=/;C:=" + Prefix, Prefix + "2/a.mp3", "Z:" + Prefix + "2/a.mp3")]
+        [TestCase("M:=/music/", "/music/a b#é.mp3", "M:/a b#é.mp3")]
+        [Platform("Linux,MacOsX")]
+        public void UnmapsThroughTheDeepestDrive(string spec, string local, string expected)
+        {
+            var map = WorkflowPathMap.Parse(spec, "--path-map");
+
+            Assert.That(map.Unmap(local), Is.EqualTo(expected));
+            Assert.That(map.Map(expected), Is.EqualTo(local));
+        }
+
+        [TestCase("/music2/a.mp3")]
+        [TestCase("/other/a.mp3")]
+        [TestCase("/music/a\\b.mp3")]
+        [TestCase("")]
+        [TestCase(null)]
+        [Platform("Linux,MacOsX")]
+        public void UnmapReturnsNullWhenNoDriveLeadsToThePath(string local)
+        {
+            Assert.That(WorkflowPathMap.Parse("M:=/music", "--path-map").Unmap(local), Is.Null);
+            Assert.That(WorkflowPathMap.Empty.Unmap(local), Is.Null);
+        }
+
         [Test]
         public void TrailingSeparatorOnTargetDoesNotDoubleSlash()
         {
