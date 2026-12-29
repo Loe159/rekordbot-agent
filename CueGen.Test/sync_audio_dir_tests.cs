@@ -52,6 +52,7 @@ namespace CueGen.Test
             statePath = Path.Combine(dir, "state", "sync-state.json");
             audioDir = Path.Combine(dir, "music");
             File.Copy(Path.Combine(TestContext.CurrentContext.TestDirectory, "test.db"), path);
+            LocalUsnFixture.AddCounter(path);
             config = new Config { DatabasePath = path, UseSqlCipher = false };
             using (var db = Open())
             {

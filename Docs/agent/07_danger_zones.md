@@ -123,7 +123,7 @@ Validation: build and test a clean clone after the source set is reconciled.
 
 Paths: `CueGen/workflow/rekordbox_workflow_repository.cs`, `CueGen/Content.cs` (`SetBeats`), playlist writes.
 
-Why sensitive: the owner's library is Rekordbox 7.2.20 under Wine, while the write path was built for Rekordbox 6. `rb_local_usn` is computed per table and never bumps `agentRegistry.localUpdateCount`; `masterPlaylists6.xml` is never updated; `SetBeats` overwrites the only `.DAT` in place and ignores `PQT2` in `.EXT`; `.2EX` files are untested.
+Why sensitive: the owner's library is Rekordbox 7.2.20 under Wine, while the write path was built for Rekordbox 6. Workflow and sync writes must take every `rb_local_usn` from `LocalUsnAllocator`, inside the transaction, and advance it for deletions too; the legacy writers (`CueGen/Generator.cs`, `CueGen/StemSeparator.cs`) still never advance `agentRegistry.localUpdateCount`; `masterPlaylists6.xml` is never updated; `SetBeats` overwrites the only `.DAT` in place and ignores `PQT2` in `.EXT`; `.2EX` files are untested.
 
 What can break: Rekordbox sync/USN consistency, playlist visibility, beatgrids, and device export.
 
