@@ -247,6 +247,44 @@ namespace CueGen.Test
             Assert.That(first, Does.Match("^op_[0-9a-f]{40}$"));
         }
 
+        [Test]
+        public void HeartbeatPostsTheStateAndOnlyTheContractFields()
+        {
+            var handler = new FakeHttpMessageHandler { Fallback = _ => FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"agent\":{}}") };
+            var client = Client(handler);
+
+            client.Heartbeat(SyncHeartbeatState.Idle);
+            client.Heartbeat(SyncHeartbeatState.WaitingRekordbox, "Rekordbox is open");
+
+            Assert.That(handler.Requests.Select(r => r.Method), Is.All.EqualTo(HttpMethod.Post));
+            Assert.That(handler.Requests.Select(r => r.Uri.AbsolutePath), Is.All.EqualTo("/api/v1/sync/heartbeat"));
+            Assert.That(handler.Requests.Select(r => r.Authorization), Is.All.EqualTo("Bearer " + Token));
+            Assert.That(handler.Requests[0].Body, Is.EqualTo("{\"state\":\"idle\"}"), "no null message in the body");
+            Assert.That(handler.Requests[1].Body, Is.EqualTo("{\"state\":\"waiting_rekordbox\",\"message\":\"Rekordbox is open\"}"));
+        }
+
+        [Test]
+        public void HeartbeatValidatesStateAndMessageBeforeSending()
+        {
+            var handler = new FakeHttpMessageHandler();
+            var client = Client(handler);
+
+            Assert.Throws<ArgumentException>(() => client.Heartbeat(SyncHeartbeatState.WaitingRekordbox));
+            Assert.Throws<ArgumentException>(() => client.Heartbeat(SyncHeartbeatState.Error, new string('x', 1001)));
+            Assert.Throws<ArgumentException>(() => client.Heartbeat(SyncHeartbeatState.Idle, new string('x', 1001)));
+            Assert.That(handler.Requests, Is.Empty);
+        }
+
+        [Test]
+        public void HeartbeatSurfacesServerErrorAsSyncApiException()
+        {
+            var handler = new FakeHttpMessageHandler().EnqueueError(HttpStatusCode.Forbidden, "agent_token_required");
+
+            var error = Assert.Throws<SyncApiException>(() => Client(handler).Heartbeat(SyncHeartbeatState.Syncing));
+
+            Assert.That(error.Code, Is.EqualTo("agent_token_required"));
+        }
+
         private const string EmptyPage = "{\"changes\":[],\"since\":null,\"until\":null,\"has_more\":false,\"next_cursor\":\"c0\"}";
     }
 }

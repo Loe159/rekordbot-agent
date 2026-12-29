@@ -91,6 +91,22 @@ namespace CueGen.Sync
         public SyncResultRecord Record { get; set; }
     }
 
+    /// <summary>Agent presence states accepted by POST /api/v1/sync/heartbeat.</summary>
+    [JsonConverter(typeof(StringEnumConverter))]
+    public enum SyncHeartbeatState
+    {
+        [EnumMember(Value = "idle")] Idle,
+        [EnumMember(Value = "syncing")] Syncing,
+        [EnumMember(Value = "waiting_rekordbox")] WaitingRekordbox,
+        [EnumMember(Value = "error")] Error
+    }
+
+    public sealed class SyncHeartbeatRequest
+    {
+        [JsonProperty("state")] public SyncHeartbeatState State { get; set; }
+        [JsonProperty("message", NullValueHandling = NullValueHandling.Ignore)] public string Message { get; set; }
+    }
+
     public sealed class SyncStatusQuery
     {
         public string TrackId { get; set; }

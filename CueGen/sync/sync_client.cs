@@ -118,6 +118,33 @@ namespace CueGen.Sync
         }
 
         /// <summary>
+        /// Reports agent presence. The response body is not used (the server schema may grow); only the
+        /// status code matters. The caller decides what a failure means, this method only throws.
+        /// </summary>
+        public void Heartbeat(SyncHeartbeatState state, string message = null)
+        {
+            if (!IsHeartbeatState(state))
+                throw new ArgumentException("unknown agent state", nameof(state));
+            if ((state == SyncHeartbeatState.WaitingRekordbox || state == SyncHeartbeatState.Error)
+                && (string.IsNullOrEmpty(message) || message.Length > MaxReasonLength))
+                throw new ArgumentException($"waiting_rekordbox and error need a message of 1-{MaxReasonLength} characters", nameof(message));
+            if (message != null && message.Length > MaxReasonLength)
+                throw new ArgumentException($"message must be at most {MaxReasonLength} characters", nameof(message));
+
+            using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/heartbeat"));
+            request.Content = new StringContent(
+                JsonConvert.SerializeObject(new SyncHeartbeatRequest { State = state, Message = message }),
+                Encoding.UTF8, "application/json");
+            using var response = httpClient.SendAsync(request).GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw SyncApiException.FromResponse(response, response.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        }
+
+        private static bool IsHeartbeatState(SyncHeartbeatState state) =>
+            state == SyncHeartbeatState.Idle || state == SyncHeartbeatState.Syncing
+            || state == SyncHeartbeatState.WaitingRekordbox || state == SyncHeartbeatState.Error;
+
+        /// <summary>
         /// Deterministic operation id: retrying the same report after a crash replays it (200)
         /// instead of conflicting (409).
         /// </summary>

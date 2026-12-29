@@ -106,7 +106,13 @@ in
 
     with subtest("empty feed, authenticated with the token file"):
         manual.succeed(as_user("systemctl --user start rekordbot-sync"))
-        assert requests(manual) == [f"GET /api/v1/sync/changes Bearer {TOKEN}"], requests(manual)
+        # A run also reports presence: syncing when it starts, idle when it ends (the 60s sender
+        # never fires in a run this short).
+        assert requests(manual) == [
+            'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"syncing"}',
+            f"GET /api/v1/sync/changes Bearer {TOKEN}",
+            'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"idle"}',
+        ], requests(manual)
         assert database(manual) == before
 
     with subtest("Rekordbox open: deferred, not failed"):
@@ -118,6 +124,8 @@ in
         manual.succeed("journalctl --no-pager | grep rekordbox_running")
         assert database(manual) == before
         assert not any("sync/results" in r for r in requests(manual))
+        # The wait itself is reported to the server as waiting_rekordbox.
+        manual.succeed("grep waiting_rekordbox /var/lib/fake/requests")
         manual.succeed("systemctl stop fake-rekordbox")
 
     with subtest("a real error fails the unit"):
@@ -139,7 +147,8 @@ in
         for path in ["cmdline", "environ"]:
             manual.fail(f"cat /proc/$(pgrep -f '[C]ueGen.Console.dll')/{path} | tr '\\0' '\\n' | grep -F {TOKEN}")
         manual.wait_until_succeeds(as_user("test $(systemctl --user show -P ActiveState rekordbot-sync) = inactive"), timeout=60)
-        assert len(requests(manual)) == count + 1
+        # Start heartbeat, change feed, end heartbeat.
+        assert len(requests(manual)) == count + 3
         manual.fail(as_user(f"systemctl --user cat rekordbot-sync | grep -F {TOKEN}"))
         manual.fail(as_user(f"systemctl --user show rekordbot-sync | grep -F {TOKEN}"))
         manual.succeed("journalctl --sync")
