@@ -441,6 +441,262 @@ namespace CueGen.Workflow
             return changed;
         }
 
+        // Sync-written cues: the server revision is the proof, so every validated cue is written
+        // (any slot A-H, hot loops, memory cues and loops). Only sync-marked cues are replaced or
+        // deleted; a manual cue in the way is reported, never overwritten.
+        private static readonly Dictionary<string, int> SyncHotColorTable = new(StringComparer.Ordinal)
+        {
+            ["pink"] = 45, ["red"] = 42, ["orange"] = 38, ["yellow"] = 32,
+            ["green"] = 22, ["aqua"] = 9, ["blue"] = 1, ["purple"] = 56
+        };
+
+        private static readonly Dictionary<string, int> SyncMemoryColor = new(StringComparer.Ordinal)
+        {
+            ["pink"] = 0, ["red"] = 1, ["orange"] = 2, ["yellow"] = 3,
+            ["green"] = 4, ["aqua"] = 5, ["blue"] = 6, ["purple"] = 7
+        };
+
+        public bool HasSyncCues(string contentId) => cues.Any(cue => cue.ContentID == contentId && IsSyncCue(cue));
+
+        public SyncCuePlan PlanSyncCues(Content content, IList<SyncCue> desired)
+        {
+            var plan = new SyncCuePlan();
+            if (desired == null)
+                return plan;
+
+            var existing = cues.Where(cue => cue.ContentID == content.ID).ToList();
+            // Length is whole seconds; one second of slack keeps a cue exactly at the end writable.
+            var limit = content.Length.HasValue ? (content.Length.Value + 1) * 1000 : int.MaxValue;
+
+            foreach (var spec in desired.Where(cue => cue.Slot != null))
+            {
+                var kind = SlotToKind(spec.Slot);
+                var occupant = existing.FirstOrDefault(cue => cue.Kind == kind);
+                if (occupant != null && !IsManagedCue(occupant))
+                {
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.ManualCueConflict));
+                    continue;
+                }
+                if (spec.PositionMs > limit || spec.EndMs.HasValue && spec.EndMs.Value > limit)
+                {
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.OutsideTrack));
+                    continue;
+                }
+                if (occupant != null && SyncCueMatches(occupant, spec, content))
+                {
+                    plan.Kept.Add(occupant);
+                    continue;
+                }
+                plan.Writes.Add(new SyncCueWrite { Cue = occupant, Spec = spec, Insert = occupant == null });
+            }
+
+            var memoryCues = existing.Where(cue => cue.Kind == 0).OrderBy(cue => cue.InMsec ?? 0).ToList();
+            // Reserve matching rows before allocating new ones, so taking over a local cue
+            // cannot change which validated cues fit when the revision is replayed.
+            var free = WorkflowMemoryCueRuleEngine.MaximumMemoryCues - memoryCues.Count(cue => !IsSyncCue(cue));
+            var additions = new List<SyncCue>();
+            foreach (var spec in desired.Where(cue => cue.Slot == null).OrderBy(cue => cue.PositionMs).ThenBy(cue => cue.Id, StringComparer.Ordinal))
+            {
+                if (spec.PositionMs > limit || spec.EndMs.HasValue && spec.EndMs.Value > limit)
+                {
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.OutsideTrack));
+                    continue;
+                }
+
+                if (memoryCues.Any(cue => !IsManagedCue(cue) && cue.InMsec == spec.PositionMs))
+                {
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.ManualCueConflict));
+                    continue;
+                }
+
+                var samePosition = memoryCues.Where(cue => IsManagedCue(cue) && cue.InMsec == spec.PositionMs);
+                var syncRows = samePosition.Where(IsSyncCue);
+                var reuse = syncRows.FirstOrDefault(cue => SyncCueMatches(cue, spec, content))
+                    ?? syncRows.FirstOrDefault() ?? samePosition.FirstOrDefault();
+                if (reuse == null)
+                {
+                    additions.Add(spec);
+                    continue;
+                }
+                if (IsSyncCue(reuse))
+                {
+                    if (free <= 0)
+                    {
+                        plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.MemoryCueLimit));
+                        continue;
+                    }
+                    free--;
+                }
+                memoryCues.Remove(reuse);
+                plan.Kept.Add(reuse);
+                if (!SyncCueMatches(reuse, spec, content))
+                    plan.Writes.Add(new SyncCueWrite { Cue = reuse, Spec = spec, Insert = false });
+            }
+
+            foreach (var spec in additions)
+            {
+                if (free <= 0)
+                {
+                    plan.Unapplied.Add(Unapplied(spec, SyncUnappliedReasons.MemoryCueLimit));
+                    continue;
+                }
+                free--;
+                plan.Writes.Add(new SyncCueWrite { Spec = spec, Insert = true });
+            }
+
+            foreach (var stale in existing.Where(cue => IsSyncCue(cue)))
+                if (!plan.Writes.Any(write => write.Cue == stale) && !plan.Kept.Contains(stale))
+                    plan.Deletes.Add(stale);
+            return plan;
+        }
+
+        public void ApplySyncCues(Content content, SyncCuePlan plan)
+        {
+            foreach (var stale in plan.Deletes)
+                DeleteCue(stale);
+
+            foreach (var write in plan.Writes)
+            {
+                if (write.Insert)
+                {
+                    var created = CreateSyncCue(content, write.Spec);
+                    database.Insert(created);
+                    cues.Add(created);
+                }
+                else
+                {
+                    write.Cue.InMsec = write.Spec.PositionMs;
+                    write.Cue.InFrame = Generator.TimeToFrame(write.Spec.PositionMs);
+                    write.Cue.Kind = write.Spec.Slot != null ? SlotToKind(write.Spec.Slot) : 0;
+                    write.Cue.Comment = write.Spec.Label ?? "";
+                    write.Cue.ContentUUID = content.UUID;
+                    write.Cue.ColorTableIndex = write.Spec.Slot != null && SyncHotColorTable.TryGetValue(write.Spec.Color ?? "", out var hot) ? (int?)hot : null;
+                    SetSyncCueColor(write.Cue, write.Spec);
+                    SetSyncCueLoop(write.Cue, write.Spec, content);
+                    // Mark it as sync-written so a later revision can replace or delete it.
+                    if (!Generator.IsSyncCueUuid(write.Cue.UUID))
+                        write.Cue.UUID = Generator.CreateSyncCueUuid(ParseCueId(write.Cue.ID));
+                    write.Cue.rb_local_usn = usn.Next();
+                    write.Cue.updated_at = DateTime.UtcNow;
+                    database.Update(write.Cue);
+                }
+            }
+
+            if (plan.Changed || !IsContentCueConsistent(content.ID))
+                SyncContentCue(content);
+        }
+
+        private bool SyncCueMatches(Cue cue, SyncCue spec, Content content)
+        {
+            var probe = new Cue
+            {
+                InMsec = spec.PositionMs,
+                Kind = spec.Slot != null ? SlotToKind(spec.Slot) : 0,
+                Comment = spec.Label ?? "",
+                ContentUUID = content.UUID,
+                ColorTableIndex = spec.Slot != null && SyncHotColorTable.TryGetValue(spec.Color ?? "", out var hot) ? (int?)hot : null
+            };
+            probe.InFrame = Generator.TimeToFrame(spec.PositionMs);
+            SetSyncCueColor(probe, spec);
+            SetSyncCueLoop(probe, spec, content);
+            return cue.InMsec == probe.InMsec &&
+                cue.InFrame == probe.InFrame &&
+                cue.OutMsec == probe.OutMsec &&
+                cue.OutFrame == probe.OutFrame &&
+                cue.Kind == probe.Kind &&
+                cue.Color == probe.Color &&
+                cue.ColorTableIndex == probe.ColorTableIndex &&
+                cue.ActiveLoop == probe.ActiveLoop &&
+                cue.BeatLoopSize == probe.BeatLoopSize &&
+                cue.Comment == probe.Comment &&
+                cue.ContentUUID == probe.ContentUUID;
+        }
+
+        private static SyncUnappliedCue Unapplied(SyncCue spec, string reason) => new()
+        {
+            Id = spec.Id,
+            Kind = spec.Kind,
+            Slot = spec.Slot,
+            PositionMs = spec.PositionMs,
+            Reason = reason
+        };
+
+        private Cue CreateSyncCue(Content content, SyncCue spec)
+        {
+            var id = ++nextCueId;
+            var now = DateTime.UtcNow;
+            var cue = new Cue
+            {
+                ID = id.ToString(CultureInfo.InvariantCulture),
+                ContentID = content.ID,
+                InMsec = spec.PositionMs,
+                InFrame = Generator.TimeToFrame(spec.PositionMs),
+                Kind = spec.Slot != null ? SlotToKind(spec.Slot) : 0,
+                Color = -1,
+                Comment = spec.Label ?? "",
+                ContentUUID = content.UUID,
+                UUID = Generator.CreateSyncCueUuid(id),
+                rb_local_usn = usn.Next(),
+                created_at = now,
+                updated_at = now
+            };
+            cue.ColorTableIndex = spec.Slot != null && SyncHotColorTable.TryGetValue(spec.Color ?? "", out var hot) ? (int?)hot : null;
+            SetSyncCueColor(cue, spec);
+            SetSyncCueLoop(cue, spec, content);
+            return cue;
+        }
+
+        private static void SetSyncCueColor(Cue cue, SyncCue spec)
+        {
+            // Loops carry the Rekordbox loop colour; a plain memory cue keeps its validated colour.
+            if (spec.EndMs.HasValue && spec.EndMs.Value > spec.PositionMs)
+                cue.Color = 255;
+            else if (spec.Slot == null && SyncMemoryColor.TryGetValue(spec.Color ?? "", out var memory))
+                cue.Color = memory;
+            else
+                cue.Color = -1;
+        }
+
+        private static void SetSyncCueLoop(Cue cue, SyncCue spec, Content content)
+        {
+            cue.OutMsec = -1;
+            cue.OutFrame = 0;
+            cue.ActiveLoop = null;
+            cue.BeatLoopSize = null;
+            cue.CueMicrosec = null;
+            if (!spec.EndMs.HasValue || spec.EndMs.Value <= spec.PositionMs)
+                return;
+
+            // The validated end is written as-is; the beat loop size only when the track BPM
+            // expresses it as whole beats, otherwise Rekordbox gets no beat size rather than a wrong one.
+            cue.OutMsec = spec.EndMs.Value;
+            cue.OutFrame = Generator.TimeToFrame(spec.EndMs.Value);
+            cue.ActiveLoop = 0;
+            cue.CueMicrosec = 0;
+            if (cue.BeatLoopSize == null && TrySyncLoopBeats(spec, content, out var beats))
+                cue.BeatLoopSize = 0x10000 * beats + 1;
+        }
+
+        private static bool TrySyncLoopBeats(SyncCue spec, Content content, out int beats)
+        {
+            beats = 0;
+            if (!content.BPM.HasValue || content.BPM.Value <= 0)
+                return false;
+            // Content stores BPM scaled by 100, as Generator.BeatsToMs expects.
+            var msPerBeat = 6000000.0 / content.BPM.Value;
+            var delta = spec.EndMs.Value - spec.PositionMs;
+            var candidate = (int)Math.Round(delta / msPerBeat);
+            if (candidate < 1 || Math.Abs(candidate * msPerBeat - delta) > 10)
+                return false;
+            beats = candidate;
+            return true;
+        }
+
+        private static bool IsSyncCue(Cue cue)
+        {
+            return Generator.IsSyncCueUuid(cue.UUID) && (cue.Kind == 0 || KindToSlot(cue.Kind) != null);
+        }
+
         public IList<string> GetAssignedTagNames(string contentId, string categoryName)
         {
             var root = FindSingleTag(categoryName, "root", required: false);

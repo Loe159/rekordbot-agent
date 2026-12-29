@@ -168,5 +168,5 @@ Exit criteria: preparation playlists are mutually exclusive, classification play
 - Exact mood-to-Rekordbox `ColorID` mapping, verified on the target Rekordbox version.
 - Whether playlist memberships are written directly or represented by user-created intelligent playlists.
 - Track resolution when the file is not yet present in `djmdContent`.
-- Managed-cue ownership policy when a user already occupies A, C, or E.
+- ~~Managed-cue ownership policy when a user already occupies A, C, or E.~~ Resolved for sync only (issue #24): sync writes every cue of the validated revision, never overwrites a manual cue, and reports the conflict as `manual_cue_conflict` (track `failed`, retried next run). The local generation tools keep their own policy.
 - Unicode normalization and exact display labels for year/origin tags.

@@ -1193,6 +1193,21 @@ namespace CueGen
             return $"{UUIDPrefix}{idHex[0..4]}-{idHex[4..]}";
         }
 
+        // Sync writes set the top bit of the 48-bit suffix so sync can tell its own cues from
+        // locally generated ones and only remove the former when they leave a revision.
+        internal static string CreateSyncCueUuid(ulong id)
+        {
+            var idHex = (id | 0x800000000000UL).ToString("x12");
+            return $"{UUIDPrefix}{idHex[0..4]}-{idHex[4..]}";
+        }
+
+        internal static bool IsSyncCueUuid(string uuid)
+        {
+            return uuid != null && uuid.Length > UUIDPrefix.Length
+                && uuid.StartsWith(UUIDPrefix, StringComparison.Ordinal)
+                && uuid[UUIDPrefix.Length] >= '8';
+        }
+
         Cue CreateCue(CuePoint cue, IList<Cue> cues, Content content, int cueNum, ulong maxId)
         {
             var frame = TimeToFrame(cue.Time);
