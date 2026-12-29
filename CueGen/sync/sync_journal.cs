@@ -19,6 +19,9 @@ namespace CueGen.Sync
         // The --audio-dir this cursor was consumed with. Another value restarts from a snapshot, so tracks
         // skipped without the option are reconsidered.
         [JsonProperty("audio_dir", NullValueHandling = NullValueHandling.Ignore)] public string AudioDir { get; set; }
+        // The server tag mapping version the pending revisions were computed with. A different version
+        // restarts from a snapshot so tracks already applied are reconsidered with the new table.
+        [JsonProperty("mapping_version", NullValueHandling = NullValueHandling.Ignore)] public string MappingVersion { get; set; }
         [JsonProperty("pending")] public List<SyncChange> Pending { get; set; } = new List<SyncChange>();
         [JsonProperty("results")] public List<SyncResultRequest> Results { get; set; } = new List<SyncResultRequest>();
     }

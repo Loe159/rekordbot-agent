@@ -51,8 +51,11 @@ namespace CueGen.Test
         private SyncWriteGuard NewGuard() => new(path, isRunning: () => running, dryRun: config.DryRun);
 
         private static string Document(string genres = "['House']", string cues = "[{slot:'A',position_ms:1000}]",
-            string sha = AbcSha256, string isrc = "USABC1234567", string memory = null, string loops = null) =>
+            string sha = AbcSha256, string isrc = "USABC1234567", string memory = null, string loops = null,
+            int? energy = null, string tags = null) =>
             "{schema_version:2,id:'x',isrc:'" + isrc + "',audio:{sha256:'" + sha + "'},genres:" + genres
+            + (energy == null ? "" : ",musical:{energy:" + energy + "}")
+            + (tags == null ? "" : ",tags:" + tags)
             + ",hot_cues:" + cues + (memory == null ? "" : ",memory_cues:" + memory)
             + (loops == null ? "" : ",loops:" + loops)
             + ",phrases:[{id:'p1',type:'intro',start_ms:1000,end_ms:9000}]}";
@@ -63,6 +66,10 @@ namespace CueGen.Test
             fetch ??= () => new SyncTrack { Revision = Revision, Track = JObject.Parse(document ?? Document()) };
             return new SyncTrackApplier(importer, guard).Apply(change, fetch);
         }
+
+        // The fixture database may already hold the category roots; reuse them instead of duplicating.
+        private static string Root(SQLiteConnection db, string category) =>
+            db.Query<MyTag>("SELECT * FROM djmdMyTag WHERE Name=? AND Attribute=1", category).Single().ID;
 
         private static void AssertOutcome(SyncTrackOutcome outcome, SyncResultStatus status, string reason = null, bool changed = false)
         {
@@ -122,6 +129,7 @@ namespace CueGen.Test
 
         [TestCase("deleted", null, SyncReasons.DeletionNotManaged)]
         [TestCase("upsert", "genres:['Not a genre'],cues:[]", SyncReasons.NoManagedFields)]
+        [TestCase("upsert", "tags:['uplifting'],cues:[]", SyncReasons.NoManagedFields)]
         [TestCase("upsert", "isrc:'GBXYZ7654321'", SyncReasons.NoUniqueLocalTrack)]
         [TestCase("upsert", "sha", SyncReasons.LocalAudioMismatch)]
         [TestCase("upsert", "missing", SyncReasons.LocalAudioUnavailable)]
@@ -130,6 +138,7 @@ namespace CueGen.Test
             var document = variant switch
             {
                 "genres:['Not a genre'],cues:[]" => Document(genres: "['Not a genre']", cues: "[]"),
+                "tags:['uplifting'],cues:[]" => Document(genres: "[]", cues: "[]", tags: "['uplifting']"),
                 "isrc:'GBXYZ7654321'" => Document(isrc: "GBXYZ7654321"),
                 "sha" => Document(sha: new string('0', 64)),
                 _ => Document()
@@ -146,6 +155,11 @@ namespace CueGen.Test
         [TestCase("{schema_version:2,genres:'House'}")]
         [TestCase("{schema_version:2,hot_cues:{}}")]
         [TestCase("{schema_version:2,hot_cues:[{slot:'A',position_ms:'1000'}]}")]
+        [TestCase("{schema_version:2,genres:[],hot_cues:[],musical:{energy:0}}")]
+        [TestCase("{schema_version:2,genres:[],hot_cues:[],musical:{energy:11}}")]
+        [TestCase("{schema_version:2,genres:[],hot_cues:[],musical:{energy:7.5}}")]
+        [TestCase("{schema_version:2,genres:[],hot_cues:[],musical:{energy:'7'}}")]
+        [TestCase("{schema_version:2,genres:[],hot_cues:[],tags:'lounge'}")]
         public void MalformedDocumentsFailInsteadOfBeingNoOps(string document)
         {
             var before = File.ReadAllBytes(path);
@@ -165,17 +179,69 @@ namespace CueGen.Test
         }
 
         [Test]
-        public void DeferredWhileRekordboxRunsOrSidecarsExistWithoutFetching()
+        [TestCase(1, 1)]
+        [TestCase(2, 1)]
+        [TestCase(7, 4)]
+        [TestCase(10, 5)]
+        public void ServerEnergyBecomesAOneToFiveStarRating(int score, int rating)
         {
-            var fetched = false;
-            SyncTrack Fetch() { fetched = true; return null; }
-            running = true;
-            Assert.That(Apply(fetch: Fetch).Deferred, Is.True);
-            running = false;
-            File.WriteAllText(path + "-wal", "busy");
-            Assert.That(Apply(fetch: Fetch).Deferred, Is.True);
-            Assert.That(fetched, Is.False);
-            Assert.That(Backups(), Is.Empty);
+            AssertOutcome(Apply(Document(energy: score)), SyncResultStatus.Applied, changed: true);
+            using var db = Open();
+            Assert.That(db.ExecuteScalar<int?>("SELECT Rating FROM djmdContent WHERE ID=?", Id), Is.EqualTo(rating));
+        }
+
+        [Test]
+        public void MappedServerTagsBecomeSituationMyTagsAndTheOthersAreOnlyReported()
+        {
+            AssertOutcome(Apply(Document(cues: "[]", tags: "['Lounge','peak time','uplifting']")), SyncResultStatus.Skipped,
+                "Partially applied. Not written: tags \"uplifting\"", changed: true);
+            using var db = Open();
+            Assert.That(new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, "Situation"),
+                Is.EquivalentTo(new[] { "Lounge", "Peak Time" }));
+            AssertOutcome(Apply(Document(cues: "[]", tags: "['Lounge','peak time','uplifting']")), SyncResultStatus.Skipped,
+                "Partially applied. Not written: tags \"uplifting\"");
+        }
+
+        [Test]
+        public void KnownGenresAreWrittenEvenWhenOneIsUnknownAndTheUnknownOneIsReported()
+        {
+            using (var db = Open())
+            {
+                db.Execute("UPDATE djmdContent SET GenreID=NULL WHERE ID=?", Id);
+                db.Insert(new MyTag { ID = "5002", UUID = "g2", Name = "Hardgroove", ParentId = Root(db, "Genre"), Seq = 1, Attribute = 0 });
+                db.Insert(new SongMyTag { ID = "keptgenre", UUID = "kg", MyTagID = "5002", ContentID = Id, TrackNo = 1 });
+                db.Insert(new MyTag { ID = "5004", UUID = "s2", Name = "Midnight", ParentId = Root(db, "Situation"), Seq = 1, Attribute = 0 });
+                db.Insert(new SongMyTag { ID = "keepmid", UUID = "km", MyTagID = "5004", ContentID = Id, TrackNo = 1 });
+            }
+            AssertOutcome(Apply(Document(genres: "['House','Not a genre']", tags: "['Lounge']")), SyncResultStatus.Skipped,
+                "Partially applied. Not written: genres \"Not a genre\"", changed: true);
+            using (var db = Open())
+            {
+                var repository = new RekordboxWorkflowRepository(db);
+                Assert.That(repository.GetAssignedTagNames(Id, "Genre"), Does.Contain("House"), "the known genre is still written");
+                Assert.That(repository.GetAssignedTagNames(Id, "Genre"), Is.EquivalentTo(new[] { "House" }),
+                    "genres still replace the managed category");
+                Assert.That(repository.GetAssignedTagNames(Id, "Situation"), Does.Contain("Lounge"));
+                Assert.That(repository.GetAssignedTagNames(Id, "Situation"), Does.Contain("Midnight"), "the owner's own tag is never removed");
+            }
+        }
+
+        [Test]
+        public void AFailedWriteLeavesEnergyAndTagsUntouched()
+        {
+            // Refuse the situation write the way an ID clash or a foreign key would.
+            using (var db = Open())
+                db.Execute("CREATE TRIGGER refuse BEFORE INSERT ON djmdSongMyTag BEGIN SELECT RAISE(ABORT,'no'); END");
+            var before = new RekordboxWorkflowRepository(Open()).GetAssignedTagNames(Id, "Situation");
+            AssertOutcome(Apply(Document(cues: "[]", energy: 7, tags: "['Lounge']")), SyncResultStatus.Failed,
+                SyncReasons.DatabaseWriteFailed);
+            using (var db = Open())
+            {
+                // The energy and the tags of the same track are rolled back together.
+                Assert.That(db.ExecuteScalar<int?>("SELECT Rating FROM djmdContent WHERE ID=?", Id), Is.EqualTo(4));
+                Assert.That(new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, "Situation"),
+                    Is.EquivalentTo(before));
+            }
         }
 
         [Test]

@@ -34,7 +34,8 @@ namespace CueGen.Sync
             var applier = new SyncTrackApplier(new WorkflowImportService(config, taxonomy), guard, audio);
             using var journal = new SyncJournal(options.StatePath, config.DatabasePath, options.ServerUrl, config.DryRun);
             var summary = new SyncApplyService(client, store, journal,
-                c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory).Run();
+                c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision)), audioDir: audio?.Directory,
+                mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
             return new SyncApplyReport { Summary = summary, BackupPath = guard.BackupPath };
         }
     }

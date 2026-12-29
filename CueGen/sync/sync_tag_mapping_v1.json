@@ -1,0 +1,14 @@
+{
+  "version": "1",
+  "tags": {
+    "main floor": {"category": "situations", "tag": "Main Floor"},
+    "second floor": {"category": "situations", "tag": "Second Floor"},
+    "lounge": {"category": "situations", "tag": "Lounge"},
+    "midnight": {"category": "situations", "tag": "Midnight"},
+    "morning": {"category": "situations", "tag": "Morning"},
+    "build-up": {"category": "situations", "tag": "Build-up"},
+    "build up": {"category": "situations", "tag": "Build-up"},
+    "buildup": {"category": "situations", "tag": "Build-up"},
+    "peak time": {"category": "situations", "tag": "Peak Time"}
+  }
+}

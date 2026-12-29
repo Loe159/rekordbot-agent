@@ -33,6 +33,7 @@ namespace CueGen.Test
         private readonly List<string> reports = new List<string>();
 
         private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
+
         private string[] Backups() => Directory.GetFiles(dir, "*.sync-backup.*");
         private string StateDir => Path.GetDirectoryName(statePath);
 
@@ -105,7 +106,7 @@ namespace CueGen.Test
         private static HttpResponseMessage Error(HttpStatusCode status, string code) =>
             FakeHttpMessageHandler.Envelope(status, code, "error", "req-1");
 
-        private SyncRunSummary Run(Func<SyncChange, Func<SyncChange, SyncTrackOutcome>, SyncTrackOutcome> wrap = null)
+        private SyncRunSummary Run(string mappingVersion = null, Func<SyncChange, Func<SyncChange, SyncTrackOutcome>, SyncTrackOutcome> wrap = null)
         {
             var client = SyncClientTests.Client(http);
             var serverUrl = SyncClientTests.Options().ServerUrl;
@@ -114,7 +115,7 @@ namespace CueGen.Test
             Func<SyncChange, SyncTrackOutcome> apply = c => applier.Apply(c, () => client.GetTrack(c.TrackId, c.Revision));
             using var journal = new SyncJournal(statePath, path, serverUrl, config.DryRun);
             var effective = wrap == null ? apply : c => wrap(c, apply);
-            return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal, effective).Run();
+            return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal, effective, mappingVersion: mappingVersion).Run();
         }
 
         [Test]
@@ -221,7 +222,7 @@ namespace CueGen.Test
         public void CrashAfterCommitBeforeResultSaveReportsAppliedOnRerun()
         {
             changes = _ => Page("c1", Change("x", RA));
-            Assert.That(() => Run((c, apply) => { apply(c); throw new IOException("power cut"); }), Throws.TypeOf<IOException>());
+            Assert.That(() => Run(wrap: (c, apply) => { apply(c); throw new IOException("power cut"); }), Throws.TypeOf<IOException>());
             Assert.That(TrackHasHouse(), Is.True);
             Assert.That(reports, Is.Empty);
 
@@ -322,6 +323,25 @@ namespace CueGen.Test
             Assert.That(new SyncStateStore(statePath, SyncClientTests.Options().ServerUrl).LoadCursor(), Is.EqualTo("s1"));
             using var db = Open();
             Assert.That(db.ExecuteScalar<int>("SELECT COUNT(*) FROM djmdContent WHERE ID=?", Id), Is.EqualTo(1), "sync never deletes");
+        }
+
+        [Test]
+        public void AChangedMappingVersionRestartsFromASnapshot()
+        {
+            changes = _ => Page("c1", Change("x", RA));
+            Assert.That(Run("1").Snapshot, Is.True, "the first run reads the library from a snapshot");
+
+            cursors.Clear();
+            var resumed = Run("1");
+            Assert.That(cursors.Single(), Is.EqualTo("c1"), "the same mapping resumes from its cursor");
+            Assert.That(resumed.Snapshot, Is.False);
+            Assert.That(resumed.Processed.Single().Outcome.Changed, Is.False, "a track the feed lists again is not written again");
+
+            cursors.Clear();
+            var remapped = Run("2");
+            Assert.That(cursors.Single(), Is.Null, "a new mapping does not trust the stored cursor");
+            Assert.That(remapped.Snapshot, Is.True, "the feed is read again for the new mapping");
+            Assert.That(remapped.Processed.Single().Outcome.Changed, Is.False, "re-reading changes nothing");
         }
 
         [Test]
