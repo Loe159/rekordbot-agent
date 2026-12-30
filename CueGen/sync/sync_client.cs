@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace CueGen.Sync
 {
@@ -147,7 +148,8 @@ namespace CueGen.Sync
         /// Reports agent presence. The response body is not used (the server schema may grow); only the
         /// status code matters. The caller decides what a failure means, this method only throws.
         /// </summary>
-        public void Heartbeat(SyncHeartbeatState state, string message = null)
+        public void Heartbeat(SyncHeartbeatState state, string message = null, string runId = null, long? sequence = null,
+            CancellationToken cancellationToken = default)
         {
             if (!IsHeartbeatState(state))
                 throw new ArgumentException("unknown agent state", nameof(state));
@@ -159,9 +161,9 @@ namespace CueGen.Sync
 
             using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/heartbeat"));
             request.Content = new StringContent(
-                JsonConvert.SerializeObject(new SyncHeartbeatRequest { State = state, Message = message }),
+                JsonConvert.SerializeObject(new SyncHeartbeatRequest { State = state, Message = message, RunId = runId, Sequence = sequence }),
                 Encoding.UTF8, "application/json");
-            using var response = httpClient.SendAsync(request).GetAwaiter().GetResult();
+            using var response = httpClient.SendAsync(request, cancellationToken).GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)
                 throw SyncApiException.FromResponse(response, response.Content.ReadAsStringAsync().GetAwaiter().GetResult());
         }
