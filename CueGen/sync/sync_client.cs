@@ -149,7 +149,7 @@ namespace CueGen.Sync
         /// status code matters. The caller decides what a failure means, this method only throws.
         /// </summary>
         public void Heartbeat(SyncHeartbeatState state, string message = null, string runId = null, long? sequence = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, SyncActivity activity = null)
         {
             if (!IsHeartbeatState(state))
                 throw new ArgumentException("unknown agent state", nameof(state));
@@ -161,7 +161,7 @@ namespace CueGen.Sync
 
             using var request = CreateRequest(HttpMethod.Post, new Uri(options.ServerUrl, "api/v1/sync/heartbeat"));
             request.Content = new StringContent(
-                JsonConvert.SerializeObject(new SyncHeartbeatRequest { State = state, Message = message, RunId = runId, Sequence = sequence }),
+                JsonConvert.SerializeObject(new SyncHeartbeatRequest { State = state, Message = message, RunId = runId, Sequence = sequence, Activity = activity }),
                 Encoding.UTF8, "application/json");
             using var response = httpClient.SendAsync(request, cancellationToken).GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)

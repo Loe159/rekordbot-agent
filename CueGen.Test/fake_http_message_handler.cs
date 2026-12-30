@@ -45,7 +45,7 @@ namespace CueGen.Test
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Requests.Add(new RecordedRequest
+            var recorded = new RecordedRequest
             {
                 Method = request.Method,
                 Uri = request.RequestUri,
@@ -53,9 +53,14 @@ namespace CueGen.Test
                 Range = request.Headers.Range?.ToString(),
                 IfRange = request.Headers.IfRange?.ToString(),
                 Body = request.Content == null ? null : await request.Content.ReadAsStringAsync()
-            });
-
-            var responder = responders.Count > 0 ? responders.Dequeue() : Fallback;
+            };
+            Func<HttpRequestMessage, HttpResponseMessage> responder;
+            // Heartbeats come from their own thread.
+            lock (Requests)
+            {
+                Requests.Add(recorded);
+                responder = responders.Count > 0 ? responders.Dequeue() : Fallback;
+            }
             if (responder == null)
                 throw new InvalidOperationException($"No fake response left for {request.Method} {request.RequestUri}");
             var response = responder(request);

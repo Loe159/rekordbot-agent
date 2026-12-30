@@ -10,6 +10,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Xml.Linq;
 
 namespace CueGen.Test
@@ -38,7 +39,7 @@ namespace CueGen.Test
         private Func<HttpResponseMessage> manifest;
         private Func<string, long?> freeSpace;
         private readonly List<JObject> reports = new List<JObject>();
-        private readonly List<string> heartbeats = new List<string>();
+        private readonly List<JObject> heartbeats = new List<JObject>();
         // The open retry of track x at revision RA, if any.
         private long? retry;
         private int claims;
@@ -111,7 +112,8 @@ namespace CueGen.Test
             }
             if (route == "/api/v1/sync/heartbeat")
             {
-                heartbeats.Add((string)JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult())["state"]);
+                lock (heartbeats)
+                    heartbeats.Add(JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult()));
                 return FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"agent\":{\"online\":true}}");
             }
             if (route == "/api/v1/sync/results")
@@ -182,7 +184,62 @@ namespace CueGen.Test
 
             Assert.That(() => RunCommand(), Throws.ArgumentException);
 
-            Assert.That(heartbeats, Is.EqualTo(new[] { "syncing", "error" }));
+            Assert.That(States().First(), Is.EqualTo("syncing"));
+            Assert.That(States().Last(), Is.EqualTo("error"));
+            Assert.That(States(), Has.None.EqualTo("idle"));
+        }
+
+        private string[] States()
+        {
+            lock (heartbeats)
+                return heartbeats.Select(h => (string)h["state"]).ToArray();
+        }
+
+        private bool WaitForHeartbeat(Func<JObject, bool> match) => SpinWait.SpinUntil(() =>
+        {
+            lock (heartbeats)
+                return heartbeats.Any(match);
+        }, TimeSpan.FromSeconds(10));
+
+        [Test]
+        [Platform("Linux")]
+        public void TheRunSaysWhichTrackItIsDownloadingWhileItDoes()
+        {
+            config.PathMap = WorkflowPathMap.Parse("Z:=/", "test");
+            var transfer = audio;
+            var seen = false;
+            audio = request =>
+            {
+                seen = WaitForHeartbeat(h => h["activity"] != null);
+                return transfer(request);
+            };
+
+            RunCommand();
+
+            Assert.That(seen, Is.True, "reported during the transfer, not after it");
+            var activity = heartbeats.First(h => h["activity"] != null)["activity"];
+            Assert.That(activity.ToString(Newtonsoft.Json.Formatting.None),
+                Is.EqualTo("{\"step\":\"downloading_audio\",\"track_id\":\"x\",\"revision\":\"" + RA + "\"}"));
+            Assert.That(States().Last(), Is.EqualTo("idle"));
+            Assert.That(heartbeats.Last()["activity"], Is.Null, "a finished run downloads nothing");
+
+            heartbeats.Clear();
+            File.Delete(statePath);
+            RunCommand();
+            Assert.That(heartbeats.Select(h => h["activity"]), Is.All.Null, "a file already in the folder is not downloaded again");
+        }
+
+        [Test]
+        public void AFailedDownloadEndsItsActivity()
+        {
+            var reported = new List<string>();
+            var client = SyncClientTests.Client(http);
+            audio = _ => throw new IOException("disk");
+            var outcome = new SyncAudioStore(client, audioDir, false, a => reported.Add(a?.Step))
+                .Obtain("x", RA, client.GetTrack("x", RA));
+
+            Assert.That(outcome.Status, Is.EqualTo(SyncResultStatus.Failed));
+            Assert.That(reported, Is.EqualTo(new[] { "downloading_audio", null }));
         }
 
         [Test]

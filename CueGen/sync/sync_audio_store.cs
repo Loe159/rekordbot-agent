@@ -43,13 +43,15 @@ namespace CueGen.Sync
 
         private readonly SyncClient client;
         private readonly bool dryRun;
+        private readonly Action<SyncActivity> report;
 
         public string Directory { get; }
 
-        public SyncAudioStore(SyncClient client, string directory, bool dryRun)
+        public SyncAudioStore(SyncClient client, string directory, bool dryRun, Action<SyncActivity> report = null)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.dryRun = dryRun;
+            this.report = report ?? (_ => { });
             Directory = Path.GetFullPath(directory);
             if (File.Exists(Directory))
                 throw new InvalidOperationException($"The audio folder {Directory} is a file");
@@ -70,7 +72,7 @@ namespace CueGen.Sync
         }
 
         /// <summary>Makes the track's audio available in the folder, or says why the next run must try again.</summary>
-        public SyncTrackOutcome Obtain(string trackId, SyncTrack track)
+        public SyncTrackOutcome Obtain(string trackId, string revision, SyncTrack track)
         {
             var sha256 = ((string)track.Track.SelectToken("audio.sha256")).ToLowerInvariant();
             try
@@ -96,7 +98,15 @@ namespace CueGen.Sync
                     ?? Path.Combine(Directory, FileName(trackId, track.Track, sha256, extension));
                 if (dryRun)
                     return SyncTrackOutcome.OfAudio(SyncAudioState.WouldDownload, SyncReasons.AudioWouldDownload, destination);
-                client.DownloadAudio(manifest, sha256, destination);
+                report(SyncActivity.DownloadingAudio(trackId, revision));
+                try
+                {
+                    client.DownloadAudio(manifest, sha256, destination);
+                }
+                finally
+                {
+                    report(null);
+                }
                 return Ready(destination, track.Track);
             }
             catch (InsufficientDiskSpaceException e)
