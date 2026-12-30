@@ -5,6 +5,9 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace CueGen.Sync
 {
@@ -15,19 +18,39 @@ namespace CueGen.Sync
         Resumed
     }
 
+    // The connection failed, went silent or ended early. The bytes received so far stay in the part.
+    internal sealed class AudioTransferException : HttpRequestException
+    {
+        public AudioTransferException(string message, Exception inner = null) : base(message, inner)
+        {
+        }
+    }
+
     public sealed partial class SyncClient
     {
-        private const int MaxDownloadAttempts = 2;
+        private const int MaxIntegrityAttempts = 2;
+        private const int MaxTransferAttempts = 5;
+        private const int MaxErrorBodyBytes = 64 * 1024;
         internal const long DiskSpaceMargin = 64L * 1024 * 1024;
 
         // Free bytes on the volume of a directory, or null when unknown. Replaced in tests.
         internal Func<string, long?> FreeSpace { get; set; } = AvailableFreeSpace;
+
+        // Longest silence accepted while waiting for the headers or the next bytes. Replaced in tests.
+        internal TimeSpan InactivityTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        // Pause between two transfer attempts. Replaced in tests.
+        internal Action<TimeSpan> Wait { get; set; } = Thread.Sleep;
+
+        // A file used up its transfer attempts: the next ones get a single attempt until a download succeeds.
+        private bool transfersFailing;
 
         /// <summary>
         /// Downloads the audio file described by <paramref name="manifest"/> to <paramref name="destinationPath"/>.
         /// Bytes go to "<destination>.part" first (resumed with Range/If-Range when present) and the file is moved
         /// into place only after its size and sha256 match the manifest. A corrupt file is never left at the destination,
         /// and an existing file with other content is never replaced (<see cref="AudioDestinationConflictException"/>).
+        /// A cut or silent transfer is resumed a few times with growing pauses; its part is kept for the next run.
         /// </summary>
         public AudioDownloadOutcome DownloadAudio(AudioManifest manifest, string expectedSha256, string destinationPath)
         {
@@ -63,24 +86,47 @@ namespace CueGen.Sync
                 Promote(partPath, destinationPath);
                 return AudioDownloadOutcome.Resumed;
             }
-            for (var attempt = 0; attempt < MaxDownloadAttempts; attempt++)
+
+            var transferAttempts = transfersFailing ? 1 : MaxTransferAttempts;
+            var transferFailures = 0;
+            var integrityFailures = 0;
+            while (true)
             {
-                if (attempt > 0 && File.Exists(partPath))
-                    File.Delete(partPath);
-
-                var resumed = Fetch(url, manifest, partPath);
-                if (IsVerified(partPath, manifest))
+                try
                 {
-                    Promote(partPath, destinationPath);
-                    return resumed ? AudioDownloadOutcome.Resumed : AudioDownloadOutcome.Downloaded;
+                    var resumed = Fetch(url, manifest, partPath);
+                    if (IsVerified(partPath, manifest))
+                    {
+                        transfersFailing = false;
+                        Promote(partPath, destinationPath);
+                        return resumed ? AudioDownloadOutcome.Resumed : AudioDownloadOutcome.Downloaded;
+                    }
                 }
-            }
+                catch (Exception e) when (IsTransferFailure(e))
+                {
+                    if (++transferFailures >= transferAttempts)
+                    {
+                        transfersFailing = true;
+                        throw;
+                    }
+                    Wait(TimeSpan.FromSeconds(1 << (transferFailures - 1)));
+                    continue;
+                }
 
-            if (File.Exists(partPath))
-                File.Delete(partPath);
-            throw new AudioIntegrityException(
-                $"Audio {expectedSha256} failed size or sha256 verification after {MaxDownloadAttempts} downloads");
+                if (File.Exists(partPath))
+                    File.Delete(partPath);
+                if (++integrityFailures >= MaxIntegrityAttempts)
+                    throw new AudioIntegrityException(
+                        $"Audio {expectedSha256} failed size or sha256 verification after {MaxIntegrityAttempts} downloads");
+            }
         }
+
+        private static bool IsTransferFailure(Exception e) =>
+            e is AudioTransferException
+            || e is SyncApiException api
+                && (api.StatusCode == HttpStatusCode.RequestTimeout
+                    || api.StatusCode == HttpStatusCode.TooManyRequests
+                    || (int)api.StatusCode >= 500);
 
         /// <returns>true when the bytes were appended to an existing partial file.</returns>
         private bool Fetch(Uri url, AudioManifest manifest, string partPath)
@@ -131,8 +177,21 @@ namespace CueGen.Sync
                 return false;
             }
 
-            var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            throw SyncApiException.FromResponse(response, body);
+            throw SyncApiException.FromResponse(response, ReadErrorBody(response));
+        }
+
+        private string ReadErrorBody(HttpResponseMessage response)
+        {
+            using var body = new MemoryStream();
+            try
+            {
+                CopyWithinInactivity(response, body, MaxErrorBodyBytes);
+            }
+            catch (AudioTransferException)
+            {
+                // The status alone decides what happens next.
+            }
+            return Encoding.UTF8.GetString(body.ToArray());
         }
 
         private HttpResponseMessage SendAudioRequest(Uri url, string sha256, long offset)
@@ -145,26 +204,53 @@ namespace CueGen.Sync
                 request.Headers.Range = new RangeHeaderValue(offset, null);
                 request.Headers.IfRange = new RangeConditionHeaderValue(new EntityTagHeaderValue("\"" + sha256 + "\""));
             }
-            return httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+            return WithinInactivity(token => httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token));
         }
 
-        private static void CopyBody(HttpResponseMessage response, string partPath, FileMode mode, long remaining)
+        private void CopyBody(HttpResponseMessage response, string partPath, FileMode mode, long remaining)
         {
             // Read at most one byte more than expected: enough to fail verification without filling the disk.
-            var limit = remaining + 1;
-            using var source = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
             using var target = new FileStream(partPath, mode, FileAccess.Write, FileShare.None);
+            var copied = CopyWithinInactivity(response, target, remaining + 1);
+            // On disk before the move: a power cut must not leave an empty file under the final name.
+            target.Flush(true);
+            if (copied < remaining)
+                throw new AudioTransferException($"The connection ended {remaining - copied} bytes too early");
+        }
+
+        private long CopyWithinInactivity(HttpResponseMessage response, Stream target, long limit)
+        {
+            using var source = WithinInactivity(_ => response.Content.ReadAsStreamAsync());
             var buffer = new byte[81920];
-            while (limit > 0)
+            long copied = 0;
+            while (copied < limit)
             {
-                var read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, limit));
+                var count = (int)Math.Min(buffer.Length, limit - copied);
+                var read = WithinInactivity(token => source.ReadAsync(buffer, 0, count, token));
                 if (read <= 0)
                     break;
                 target.Write(buffer, 0, read);
-                limit -= read;
+                copied += read;
             }
-            // On disk before the move: a power cut must not leave an empty file under the final name.
-            target.Flush(true);
+            return copied;
+        }
+
+        // Each network wait gets its own time limit, so a slow transfer that still progresses is never cancelled.
+        private T WithinInactivity<T>(Func<CancellationToken, Task<T>> operation)
+        {
+            using var timeout = new CancellationTokenSource(InactivityTimeout);
+            try
+            {
+                return operation(timeout.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException e)
+            {
+                throw new AudioTransferException($"The server sent nothing for {InactivityTimeout.TotalSeconds:0.#} s", e);
+            }
+            catch (Exception e) when (e is HttpRequestException || e is IOException)
+            {
+                throw new AudioTransferException(e.Message, e);
+            }
         }
 
         private static bool IsVerified(string path, AudioManifest manifest)

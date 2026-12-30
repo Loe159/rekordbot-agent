@@ -26,7 +26,7 @@ namespace CueGen.Test
         }
 
         internal static SyncClient Client(FakeHttpMessageHandler handler, string token = Token) =>
-            new SyncClient(Options(token), new HttpClient(handler));
+            new SyncClient(Options(token), new HttpClient(handler)) { Wait = _ => { } };
 
         [Test]
         public void OptionsLoadFromEnvironmentAndCliOverridesWin()

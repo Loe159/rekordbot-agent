@@ -256,7 +256,9 @@ namespace CueGen.Test
             Assert.That((int)retry["retry"], Is.EqualTo(1));
             Assert.That((int)retry["skipped"], Is.Zero);
             Assert.That((string)retry["results"].Single()["status"], Is.EqualTo("retry"));
-            Assert.That(server.Reports, Is.Empty);
+            var failure = JObject.Parse(server.Reports.Single());
+            Assert.That((string)failure["status"], Is.EqualTo("failed"));
+            Assert.That((string)failure["reason"], Is.EqualTo(SyncReasons.AudioUnavailable));
 
             server.AudioFails = false;
             Assert.That(retry["import_xml"].Type, Is.EqualTo(JTokenType.Null));
@@ -273,7 +275,7 @@ namespace CueGen.Test
             Assert.That((int)ready["pending"], Is.Zero);
             Assert.That((string)ready["results"].Single()["audio_path"], Is.EqualTo(file));
             Assert.That(File.ReadAllText(file), Is.EqualTo("abc"));
-            Assert.That(server.Reports, Is.Not.Empty.And.All.Contains(SyncReasons.AudioReady));
+            Assert.That(server.Reports.Skip(1), Is.Not.Empty.And.All.Contains(SyncReasons.AudioReady));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
         }
 
@@ -289,13 +291,18 @@ namespace CueGen.Test
             server.AudioFails = true;
             var unfinished = Sync(3, "--audio-dir=" + Path.Combine(dir, "audio files"));
             Assert.That((int)unfinished["pending"], Is.EqualTo(1));
-            Assert.That(server.Reports, Is.Empty);
+            Assert.That((long)unfinished["results"].Single()["retry_id"], Is.EqualTo(7));
+            var failure = JObject.Parse(server.Reports.Single());
+            Assert.That((string)failure["status"], Is.EqualTo("failed"));
+            Assert.That((long)failure["retry_id"], Is.EqualTo(7));
 
+            // The failed report closed the retry; the journal still applies the track.
+            server.OffersRetry = false;
             server.Isrc = "USABC1234567";
             var applied = Sync(0);
             Assert.That((int)applied["applied"], Is.EqualTo(1));
-            Assert.That((long)applied["results"].Single()["retry_id"], Is.EqualTo(7));
-            Assert.That((long)JObject.Parse(server.Reports.Single())["retry_id"], Is.EqualTo(7));
+            Assert.That((string)JObject.Parse(server.Reports.Last())["status"], Is.EqualTo("applied"));
+            Assert.That((long?)applied["results"].Single()["retry_id"], Is.Null);
         }
 
         [Test]

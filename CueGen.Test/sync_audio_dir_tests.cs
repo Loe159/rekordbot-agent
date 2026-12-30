@@ -41,6 +41,7 @@ namespace CueGen.Test
         // The open retry of track x at revision RA, if any.
         private long? retry;
         private int claims;
+        private bool reportsDown;
 
         private string FilePath => Path.Combine(audioDir, FileName);
         private SQLiteConnection Open() => new(new Generator(config).ConnectionString);
@@ -68,6 +69,7 @@ namespace CueGen.Test
             reports.Clear();
             retry = null;
             claims = 0;
+            reportsDown = false;
             feed = new Dictionary<string, string> { ["x"] = RA };
             track = JObject.Parse("{schema_version:2,id:'x',isrc:'" + Isrc + "',metadata:{title:'Some Title',artist:'Some Artist'},audio:{sha256:'"
                 + AbcSha256 + "'},genres:['House'],hot_cues:[{slot:'A',position_ms:1000}],"
@@ -107,6 +109,8 @@ namespace CueGen.Test
             }
             if (route == "/api/v1/sync/results")
             {
+                if (reportsDown)
+                    return FakeHttpMessageHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
                 reports.Add(JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult()));
                 if ((long?)reports.Last()["retry_id"] == retry)
                     retry = null;
@@ -224,7 +228,7 @@ namespace CueGen.Test
         }
 
         [Test]
-        public void ARetriedDownloadStaysOpenUntilTheFileIsReady()
+        public void AFailedDownloadClosesTheRequestedRetryAndTheJournalFinishesIt()
         {
             feed.Clear();
             retry = 7;
@@ -233,21 +237,56 @@ namespace CueGen.Test
             var unfinished = Run();
             Assert.That(unfinished.Retry, Is.EqualTo(1));
             Assert.That(unfinished.Pending, Is.EqualTo(1));
-            Assert.That(reports, Is.Empty);
-            Assert.That(retry, Is.EqualTo(7));
+            Assert.That((long)reports.Single()["retry_id"], Is.EqualTo(7));
+            Assert.That((string)reports.Single()["status"], Is.EqualTo("failed"));
+            Assert.That(retry, Is.Null);
 
             audio = works;
             var ready = Run();
             Assert.That(ready.ReadyToImport, Is.EqualTo(1));
             Assert.That(ready.Pending, Is.Zero);
-            Assert.That((long)reports.Single()["retry_id"], Is.EqualTo(7));
-            Assert.That(claims, Is.EqualTo(2));
+            Assert.That((string)reports.Last()["status"], Is.EqualTo("skipped"));
+            Assert.That((long?)reports.Last()["retry_id"], Is.Null);
+            Assert.That(claims, Is.EqualTo(1));
 
             // The report closed the retry; the journal alone applies the track after its manual import.
             Import(FilePath, Isrc);
             Assert.That(Outcome(Run()).Status, Is.EqualTo(SyncResultStatus.Applied));
             Assert.That(HasHouse(), Is.True);
-            Assert.That(claims, Is.EqualTo(2));
+            Assert.That(claims, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AnUnsentFailureIsReportedBeforeTheLaterSuccess()
+        {
+            var works = audio;
+            audio = _ => FakeHttpMessageHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+            reportsDown = true;
+            Assert.That(Run().Unacknowledged, Is.EqualTo(1));
+
+            audio = works;
+            reportsDown = false;
+            Assert.That(Run().ReadyToImport, Is.EqualTo(1));
+            Assert.That(reports.Select(r => (string)r["reason"]), Is.EqualTo(new[] { SyncReasons.AudioDownloadFailed, SyncReasons.AudioReady }));
+        }
+
+        [Test]
+        public void TheSameFailureOnTwoRunsKeepsItsOperationId()
+        {
+            audio = _ => FakeHttpMessageHandler.Json(HttpStatusCode.ServiceUnavailable, "{}");
+            AssertRetry(Run(), SyncReasons.AudioDownloadFailed);
+            AssertRetry(Run(), SyncReasons.AudioDownloadFailed);
+            Assert.That(reports.Count, Is.EqualTo(2));
+            Assert.That((string)reports[1]["operation_id"], Is.EqualTo((string)reports[0]["operation_id"]));
+        }
+
+        [Test]
+        public void AnUnwritableAudioFolderIsNotReportedAsADownloadFailure()
+        {
+            // A directory where the partial file belongs makes the local write fail, whatever the user's rights.
+            Directory.CreateDirectory(FilePath + ".part");
+            AssertRetry(Run(), SyncReasons.AudioFolderUnavailable);
+            Assert.That(AudioRequests().Count(r => r.EndsWith(AbcSha256)), Is.LessThanOrEqualTo(1), "a local error is not retried");
         }
 
         // What Rekordbox does when the user drops the file in it.
@@ -277,7 +316,8 @@ namespace CueGen.Test
             Assert.That(Outcome(summary).Reason, Is.EqualTo(reason));
             Assert.That(summary.Retry, Is.EqualTo(1));
             Assert.That(summary.Pending, Is.EqualTo(1));
-            Assert.That(reports, Is.Empty, "a retry stays local");
+            Assert.That((string)reports.Last()["status"], Is.EqualTo("failed"));
+            Assert.That((string)reports.Last()["reason"], Is.EqualTo(reason), "fixed text, without any path or exception detail");
         }
 
         [Test]
@@ -392,7 +432,7 @@ namespace CueGen.Test
             AssertRetry(Run(), SyncReasons.AudioUnavailable);
             manifest = () => FakeHttpMessageHandler.Envelope(HttpStatusCode.Forbidden, "forbidden", "error", "r");
             Assert.Throws<SyncApiException>(() => Run());
-            Assert.That(reports, Is.Empty);
+            Assert.That(reports.Count, Is.EqualTo(3), "a refused token is not the track's failure");
         }
 
         [Test]
@@ -407,7 +447,7 @@ namespace CueGen.Test
             Assert.That(summary.Retry, Is.EqualTo(1));
             Assert.That(summary.ReadyToImport, Is.EqualTo(1));
             Assert.That(summary.Pending, Is.EqualTo(1));
-            Assert.That(reports.Count, Is.EqualTo(1));
+            Assert.That(reports.Select(r => (string)r["status"]), Is.EqualTo(new[] { "failed", "skipped" }));
         }
 
         [Test]

@@ -26,6 +26,8 @@ namespace CueGen.Sync
         public const string PartiallyApplied = "Partially applied";
         // Local JSON only, never sent to the server.
         public const string AudioWouldDownload = "Audio file would be downloaded";
+        // Reported as failed; the next run tries again. Fixed texts: paths and error details stay in the local log.
+        public const string AudioFolderUnavailable = "Audio folder cannot be read or written";
         public const string AudioInsufficientSpace = "Not enough disk space for the audio file";
         public const string AudioConflict = "A different file already exists for this audio";
         public const string AudioUnavailable = "Audio not available on the server";
@@ -66,7 +68,7 @@ namespace CueGen.Sync
         None,
         // The verified file waits for a manual import. Reported to the server as skipped.
         Ready,
-        // The download did not finish. Not reported; the next run tries again.
+        // The file could not be obtained. Reported to the server as failed; the next run tries again.
         Retry,
         // Dry run only.
         WouldDownload

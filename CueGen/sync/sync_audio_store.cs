@@ -119,15 +119,17 @@ namespace CueGen.Sync
             {
                 return Retry(trackId, SyncReasons.AudioDownloadFailed, e.Message);
             }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return Retry(trackId, SyncReasons.AudioFolderUnavailable, e.Message);
+            }
         }
 
         // A refused token concerns the whole run, not this track.
         private static bool IsDownloadFailure(Exception e) =>
             e is SyncApiException api && api.StatusCode != HttpStatusCode.Unauthorized && api.StatusCode != HttpStatusCode.Forbidden
             || e is HttpRequestException
-            || e is TaskCanceledException
-            || e is IOException
-            || e is UnauthorizedAccessException;
+            || e is TaskCanceledException;
 
         private static SyncTrackOutcome Ready(string path, JObject track)
         {
@@ -140,7 +142,9 @@ namespace CueGen.Sync
         private static SyncTrackOutcome Retry(string trackId, string reason, string detail = null, string path = null)
         {
             Log.Warn("Track {0}: {1} ({2}); the next run tries again", trackId, reason, detail ?? "no detail");
-            return SyncTrackOutcome.OfAudio(SyncAudioState.Retry, reason, path);
+            var outcome = SyncTrackOutcome.OfAudio(SyncAudioState.Retry, reason, path);
+            outcome.Status = SyncResultStatus.Failed;
+            return outcome;
         }
 
         private static string Tag(string sha256) => "[" + sha256.Substring(0, 12) + "]";
