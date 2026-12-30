@@ -93,6 +93,41 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void ThePeriodicSenderIsStoppedBeforeTheTerminalStateIsSent()
+        {
+            using var inFlight = new ManualResetEventSlim();
+            int open = 0, openAtTerminal = -1;
+            var server = new PresenceHandler
+            {
+                Latency = async (body, cancelled) =>
+                {
+                    if ((string)body["state"] != "syncing")
+                    {
+                        Volatile.Write(ref openAtTerminal, Volatile.Read(ref open));
+                        return;
+                    }
+                    Interlocked.Increment(ref open);
+                    inFlight.Set();
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, cancelled);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref open);
+                    }
+                }
+            };
+            using var heartbeat = new SyncHeartbeat(SyncClientTests.Client(server), Fast, Patience);
+            Assert.That(inFlight.Wait(Patience), Is.True);
+
+            heartbeat.Complete(SyncHeartbeatState.Idle);
+
+            Assert.That(Volatile.Read(ref openAtTerminal), Is.Zero, "a periodic heartbeat was still in flight");
+            Assert.That(server.AcceptedStates, Is.EqualTo(new[] { "idle" }));
+        }
+
+        [Test]
         public void ASenderThatIgnoresCancellationOnlyDelaysTheTerminalStateByTheTimeout()
         {
             using var stuck = new ManualResetEventSlim();
