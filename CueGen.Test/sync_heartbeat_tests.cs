@@ -39,6 +39,25 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void AnActivityIsReportedAtOnceAndClearedAtOnce()
+        {
+            var server = new PresenceHandler();
+            using var heartbeat = new SyncHeartbeat(SyncClientTests.Client(server), Never);
+
+            heartbeat.SetActivity(SyncActivity.DownloadingAudio("trk-a", new string('a', 40)));
+            Assert.That(SpinWait.SpinUntil(() => server.Accepted.Length == 1, Patience), Is.True);
+            heartbeat.SetActivity(null);
+            Assert.That(SpinWait.SpinUntil(() => server.Accepted.Length == 2, Patience), Is.True);
+            heartbeat.SetActivity(SyncActivity.DownloadingAudio("trk-b", new string('b', 40)));
+            heartbeat.Complete(SyncHeartbeatState.Idle);
+
+            Assert.That((string)server.Accepted[0]["activity"]["track_id"], Is.EqualTo("trk-a"));
+            Assert.That(server.Accepted[1]["activity"], Is.Null);
+            Assert.That(server.AcceptedStates.Last(), Is.EqualTo("idle"));
+            Assert.That(server.Accepted.Last()["activity"], Is.Null, "the final state carries no activity");
+        }
+
+        [Test]
         public void HeartbeatsOfARunShareItsIdAndAreNumberedInOrder()
         {
             var server = new PresenceHandler();

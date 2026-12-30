@@ -46,6 +46,8 @@ namespace CueGen.Sync
         private int enabled = 1;
         private bool stopped;
         private long sequence;
+        private SyncActivity activity;
+        private bool activityChanged;
 
         public SyncHeartbeat(SyncClient client, TimeSpan interval = default, TimeSpan timeout = default)
         {
@@ -58,17 +60,33 @@ namespace CueGen.Sync
 
         internal bool Enabled => Volatile.Read(ref enabled) == 1;
 
+        /// <summary>
+        /// Says what the run is doing, or null for nothing in particular. The sender thread reports it, so
+        /// the sync never waits for it, and changes that follow each other quickly are sent as one.
+        /// </summary>
+        public void SetActivity(SyncActivity value)
+        {
+            lock (gate)
+            {
+                activity = value;
+                activityChanged = true;
+                Monitor.PulseAll(gate);
+            }
+        }
+
         /// <summary>Reports that the run is working. Does nothing once the run is complete.</summary>
         public void SendSyncing()
         {
             long number;
+            SyncActivity current;
             lock (gate)
             {
                 if (stopped)
                     return;
                 number = ++sequence;
+                current = activity;
             }
-            Send(SyncHeartbeatState.Syncing, null, number, stop.Token);
+            Send(SyncHeartbeatState.Syncing, null, number, stop.Token, current);
         }
 
         /// <summary>
@@ -113,16 +131,18 @@ namespace CueGen.Sync
             {
                 lock (gate)
                 {
-                    if (!stopped)
+                    if (!stopped && !activityChanged)
                         Monitor.Wait(gate, interval);
                     if (stopped)
                         return;
+                    activityChanged = false;
                 }
                 SendSyncing();
             }
         }
 
-        private void Send(SyncHeartbeatState state, string message, long number, CancellationToken cancelled)
+        private void Send(SyncHeartbeatState state, string message, long number, CancellationToken cancelled,
+            SyncActivity current = null)
         {
             if (!Enabled)
                 return;
@@ -130,7 +150,7 @@ namespace CueGen.Sync
             limit.CancelAfter(timeout);
             try
             {
-                client.Heartbeat(state, message, runId, number, limit.Token);
+                client.Heartbeat(state, message, runId, number, limit.Token, current);
             }
             catch (SyncApiException ex) when ((int)ex.StatusCode >= 400 && (int)ex.StatusCode < 500)
             {

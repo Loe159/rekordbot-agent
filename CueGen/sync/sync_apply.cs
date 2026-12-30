@@ -35,13 +35,16 @@ namespace CueGen.Sync
             var client = new SyncClient(options, http);
             var store = new SyncStateStore(options.StatePath, options.ServerUrl);
             var guard = new SyncWriteGuard(config.DatabasePath, retention, isRunning, dryRun: config.DryRun);
-            var audio = audioDir == null ? null : new SyncAudioStore(client, audioDir, config.DryRun);
+            SyncHeartbeat presence = null;
+            var audio = audioDir == null ? null : new SyncAudioStore(client, audioDir, config.DryRun,
+                activity => presence?.SetActivity(activity));
             var applier = new SyncTrackApplier(new WorkflowImportService(config, taxonomy), guard, audio);
             using var journal = new SyncJournal(options.StatePath, config.DatabasePath, options.ServerUrl, config.DryRun);
             // A dry run reports nothing to the server, so it sends no presence either. The run is
             // created after the journal lock: a run refused on contention sends nothing.
             using var heartbeat = config.DryRun ? null : new SyncHeartbeat(client,
                 heartbeatInterval ?? SyncHeartbeat.DefaultInterval, heartbeatTimeout ?? SyncHeartbeat.DefaultTimeout);
+            presence = heartbeat;
             try
             {
                 heartbeat?.SendSyncing();

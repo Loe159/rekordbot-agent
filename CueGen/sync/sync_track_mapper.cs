@@ -186,7 +186,7 @@ namespace CueGen.Sync
             catch (SyncTrackRejectedException e) when (e.NotInLibrary && audio != null)
             {
                 // ApplySync has closed the database: a slow download never holds a connection or transaction.
-                return audio.Obtain(change.TrackId, track);
+                return audio.Obtain(change.TrackId, change.Revision, track);
             }
             catch (SyncTrackRejectedException e)
             {

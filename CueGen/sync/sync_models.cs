@@ -117,6 +117,17 @@ namespace CueGen.Sync
         [EnumMember(Value = "error")] Error
     }
 
+    /// <summary>What a run is doing right now, for one track. A fact, never a percentage.</summary>
+    public sealed class SyncActivity
+    {
+        [JsonProperty("step")] public string Step { get; set; }
+        [JsonProperty("track_id")] public string TrackId { get; set; }
+        [JsonProperty("revision")] public string Revision { get; set; }
+
+        public static SyncActivity DownloadingAudio(string trackId, string revision) =>
+            new SyncActivity { Step = "downloading_audio", TrackId = trackId, Revision = revision };
+    }
+
     public sealed class SyncHeartbeatRequest
     {
         [JsonProperty("state")] public SyncHeartbeatState State { get; set; }
@@ -124,6 +135,8 @@ namespace CueGen.Sync
         // Both or neither: orders the heartbeats of one run, so the server can drop one that arrives late.
         [JsonProperty("run_id", NullValueHandling = NullValueHandling.Ignore)] public string RunId { get; set; }
         [JsonProperty("sequence", NullValueHandling = NullValueHandling.Ignore)] public long? Sequence { get; set; }
+        // Only with syncing; servers that predate it ignore it.
+        [JsonProperty("activity", NullValueHandling = NullValueHandling.Ignore)] public SyncActivity Activity { get; set; }
     }
 
     public sealed class SyncStatusQuery
