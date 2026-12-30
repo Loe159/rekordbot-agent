@@ -25,7 +25,7 @@ namespace CueGen.Test
             return SyncClientOptions.Load(name => values.TryGetValue(name, out var value) ? value : null);
         }
 
-        internal static SyncClient Client(FakeHttpMessageHandler handler, string token = Token) =>
+        internal static SyncClient Client(HttpMessageHandler handler, string token = Token) =>
             new SyncClient(Options(token), new HttpClient(handler)) { Wait = _ => { } };
 
         [Test]
@@ -303,11 +303,15 @@ namespace CueGen.Test
             client.Heartbeat(SyncHeartbeatState.Idle);
             client.Heartbeat(SyncHeartbeatState.WaitingRekordbox, "Rekordbox is open");
 
+            client.Heartbeat(SyncHeartbeatState.Syncing, null, "0123456789abcdef0123456789abcdef", 7);
+
             Assert.That(handler.Requests.Select(r => r.Method), Is.All.EqualTo(HttpMethod.Post));
             Assert.That(handler.Requests.Select(r => r.Uri.AbsolutePath), Is.All.EqualTo("/api/v1/sync/heartbeat"));
             Assert.That(handler.Requests.Select(r => r.Authorization), Is.All.EqualTo("Bearer " + Token));
             Assert.That(handler.Requests[0].Body, Is.EqualTo("{\"state\":\"idle\"}"), "no null message in the body");
             Assert.That(handler.Requests[1].Body, Is.EqualTo("{\"state\":\"waiting_rekordbox\",\"message\":\"Rekordbox is open\"}"));
+            Assert.That(handler.Requests[2].Body,
+                Is.EqualTo("{\"state\":\"syncing\",\"run_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"));
         }
 
         [Test]

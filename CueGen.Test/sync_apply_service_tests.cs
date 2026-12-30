@@ -9,6 +9,8 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace CueGen.Test
 {
@@ -535,6 +537,56 @@ namespace CueGen.Test
                 Throws.TypeOf<SyncApiException>(), "the run failure is not swallowed");
             Assert.That(heartbeats.Select(h => (string)h["state"]), Is.EqualTo(new[] { "syncing", "error" }));
             Assert.That((string)heartbeats.Last()["message"], Is.Not.Null.And.Not.Empty);
+        }
+
+        [Test]
+        public void ALatePeriodicHeartbeatNeverFollowsTheTerminalState()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            using var tickInFlight = new ManualResetEventSlim();
+            var terminalAccepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var working = false;
+            changes = _ =>
+            {
+                // The run lasts until a periodic heartbeat is stuck in the network.
+                Volatile.Write(ref working, true);
+                Assert.That(tickInFlight.Wait(TimeSpan.FromSeconds(10)), Is.True, "no periodic heartbeat");
+                return Page("c1");
+            };
+            var server = new PresenceHandler { Other = Route };
+            server.Latency = async (body, cancelled) =>
+            {
+                if ((string)body["state"] != "syncing")
+                    terminalAccepted.TrySetResult(true);
+                else if (Volatile.Read(ref working))
+                {
+                    tickInFlight.Set();
+                    await Task.WhenAny(terminalAccepted.Task, Task.Delay(Timeout.Infinite, cancelled));
+                    cancelled.ThrowIfCancellationRequested();
+                    await Task.Delay(50, cancelled);
+                }
+            };
+
+            SyncApply.Run(config, options, 1, null, new HttpClient(server), () => false,
+                heartbeatInterval: TimeSpan.FromMilliseconds(20));
+
+            Assert.That(server.WaitUntilSettled(), Is.True);
+            Assert.That(server.AcceptedStates.Last(), Is.EqualTo("idle"), string.Join(", ", server.AcceptedStates));
+        }
+
+        [Test]
+        public void AHungHeartbeatDoesNotHoldTheRun()
+        {
+            var options = SyncClientTests.Options().WithStatePath(statePath);
+            changes = _ => Page("c1", Change("x", RA));
+            var server = new PresenceHandler { Other = Route, Latency = (_, cancelled) => Task.Delay(Timeout.Infinite, cancelled) };
+
+            var run = Task.Run(() => SyncApply.Run(config, options, 1, null, new HttpClient(server), () => false,
+                heartbeatTimeout: TimeSpan.FromMilliseconds(200)));
+
+            Assert.That(run.Wait(TimeSpan.FromSeconds(20)), Is.True, "the run waits for a server that never answers");
+            Assert.That(run.Result.Summary.Pending, Is.Zero);
+            Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
         }
 
         private void Sql(string sql, params object[] args)

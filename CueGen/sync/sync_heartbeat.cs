@@ -15,6 +15,8 @@ namespace CueGen.Sync
         private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
         internal static readonly TimeSpan DefaultInterval = TimeSpan.FromSeconds(60);
+        // Far below the 100 s HttpClient default: presence is not worth holding a run for.
+        internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
         // Fixed, path-free and secret-free messages (contract: 1-1000 characters).
         internal const string WaitingForRekordbox = "Deferred: Rekordbox is open, waiting for it to close";
@@ -34,26 +36,101 @@ namespace CueGen.Sync
 
         private readonly SyncClient client;
         private readonly TimeSpan interval;
-        private readonly AutoResetEvent tick = new AutoResetEvent(false);
+        private readonly TimeSpan timeout;
+        private readonly string runId = Guid.NewGuid().ToString("N");
+        // Guards stopped, sequence and the sender's pause; never held during network I/O.
+        private readonly object gate = new object();
+        // Never disposed: it has no timer and no wait handle, and a stuck sender may still use it.
+        private readonly CancellationTokenSource stop = new CancellationTokenSource();
         private readonly Thread sender;
         private int enabled = 1;
-        private volatile bool stopping;
+        private bool stopped;
+        private long sequence;
 
-        public SyncHeartbeat(SyncClient client, TimeSpan interval = default)
+        public SyncHeartbeat(SyncClient client, TimeSpan interval = default, TimeSpan timeout = default)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.interval = interval == default ? DefaultInterval : interval;
+            this.timeout = timeout == default ? DefaultTimeout : timeout;
             sender = new Thread(RunSender) { IsBackground = true, Name = "sync-heartbeat" };
             sender.Start();
         }
 
-        public void Send(SyncHeartbeatState state, string message = null)
+        internal bool Enabled => Volatile.Read(ref enabled) == 1;
+
+        /// <summary>Reports that the run is working. Does nothing once the run is complete.</summary>
+        public void SendSyncing()
         {
-            if (Interlocked.CompareExchange(ref enabled, 0, 0) != 1)
+            long number;
+            lock (gate)
+            {
+                if (stopped)
+                    return;
+                number = ++sequence;
+            }
+            Send(SyncHeartbeatState.Syncing, null, number, stop.Token);
+        }
+
+        /// <summary>
+        /// Reports the state the run ends in: stops the periodic sender first, so no <c>syncing</c> can
+        /// follow. Only the first call sends, and nothing is sent after <see cref="Dispose"/>.
+        /// </summary>
+        public void Complete(SyncHeartbeatState state, string message = null)
+        {
+            long number;
+            lock (gate)
+            {
+                if (stopped)
+                    return;
+                stopped = true;
+                // The highest number of the run: a cancelled request that still arrives is older.
+                number = ++sequence;
+                Monitor.PulseAll(gate);
+            }
+            StopSender();
+            Send(state, message, number, CancellationToken.None);
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                stopped = true;
+                Monitor.PulseAll(gate);
+            }
+            StopSender();
+        }
+
+        private void StopSender()
+        {
+            stop.Cancel();
+            sender.Join(timeout);
+        }
+
+        private void RunSender()
+        {
+            while (Enabled)
+            {
+                lock (gate)
+                {
+                    if (!stopped)
+                        Monitor.Wait(gate, interval);
+                    if (stopped)
+                        return;
+                }
+                SendSyncing();
+            }
+        }
+
+        private void Send(SyncHeartbeatState state, string message, long number, CancellationToken cancelled)
+        {
+            if (!Enabled)
                 return;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancelled);
+            limit.CancelAfter(timeout);
             try
             {
-                client.Heartbeat(state, message);
+                client.Heartbeat(state, message, runId, number, limit.Token);
             }
             catch (SyncApiException ex) when ((int)ex.StatusCode >= 400 && (int)ex.StatusCode < 500)
             {
@@ -61,30 +138,18 @@ namespace CueGen.Sync
                 Interlocked.Exchange(ref enabled, 0);
                 Log.Warn("Heartbeat rejected by the server (HTTP {0}); presence reporting is off for this run", (int)ex.StatusCode);
             }
+            catch (Exception) when (cancelled.IsCancellationRequested)
+            {
+                // Dropped on purpose: the run is over and its last state replaces this one.
+            }
+            catch (OperationCanceledException)
+            {
+                Log.Warn("Heartbeat got no answer within {0} s; the sync continues", timeout.TotalSeconds);
+            }
             catch (Exception ex)
             {
                 Log.Warn("Heartbeat failed ({0}); the sync continues without presence", ex.Message);
             }
-        }
-
-        internal bool Enabled => Volatile.Read(ref enabled) == 1;
-
-        private void RunSender()
-        {
-            // WaitOne times out (false) every interval: that is the tick. Only Dispose stops it.
-            while (!stopping)
-            {
-                tick.WaitOne(interval);
-                if (stopping || Volatile.Read(ref enabled) != 1)
-                    return;
-                Send(SyncHeartbeatState.Syncing);
-            }
-        }
-
-        public void Dispose()
-        {
-            stopping = true;
-            tick.Set();
         }
     }
 }

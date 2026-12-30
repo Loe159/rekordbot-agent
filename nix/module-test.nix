@@ -49,6 +49,7 @@ in
   };
 
   testScript = ''
+    import json
     import secrets
     import shlex
 
@@ -108,12 +109,17 @@ in
         manual.succeed(as_user("systemctl --user start rekordbot-sync"))
         # A run also reports presence: syncing when it starts, idle when it ends (the 60s sender
         # never fires in a run this short).
-        assert requests(manual) == [
-            'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"syncing"}',
+        first, changes, retries, last = requests(manual)
+        assert [changes, retries] == [
             f"GET /api/v1/sync/changes Bearer {TOKEN}",
             f"GET /api/v1/sync/retries Bearer {TOKEN}",
-            'POST /api/v1/sync/heartbeat Bearer ' + TOKEN + ' {"state":"idle"}',
         ], requests(manual)
+        prefix = f"POST /api/v1/sync/heartbeat Bearer {TOKEN} "
+        assert first.startswith(prefix) and last.startswith(prefix), requests(manual)
+        first, last = (json.loads(r[len(prefix):]) for r in (first, last))
+        run_id = first["run_id"]
+        assert first == {"state": "syncing", "run_id": run_id, "sequence": 1}, first
+        assert last == {"state": "idle", "run_id": run_id, "sequence": 2}, last
         assert database(manual) == before
 
     with subtest("Rekordbox open: deferred, not failed"):
@@ -137,7 +143,7 @@ in
 
     with subtest("one run at a time, token never exposed"):
         # The deferred track is still queued in the state: start afresh.
-        # Four delayed requests must fit in the 60 s wait below.
+        # Four delayed requests must fit in the 60 s wait below (heartbeats give up after 5 s).
         manual.succeed("rm -r /home/dj/.local/share/rekordbot-agent", "rm /var/lib/fake/pending", "echo 10 > /var/lib/fake/delay")
         count = len(requests(manual))
         manual.succeed(as_user("systemctl --user start --no-block rekordbot-sync"))

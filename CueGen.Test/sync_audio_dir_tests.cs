@@ -38,6 +38,7 @@ namespace CueGen.Test
         private Func<HttpResponseMessage> manifest;
         private Func<string, long?> freeSpace;
         private readonly List<JObject> reports = new List<JObject>();
+        private readonly List<string> heartbeats = new List<string>();
         // The open retry of track x at revision RA, if any.
         private long? retry;
         private int claims;
@@ -67,6 +68,7 @@ namespace CueGen.Test
             }
             cursor = 0;
             reports.Clear();
+            heartbeats.Clear();
             retry = null;
             claims = 0;
             reportsDown = false;
@@ -106,6 +108,11 @@ namespace CueGen.Test
                 var id = route.Substring("/api/v1/sync/tracks/".Length);
                 return FakeHttpMessageHandler.Json(HttpStatusCode.OK,
                     new JObject { ["revision"] = feed.TryGetValue(id, out var revision) ? revision : RA, ["track"] = track, ["audio"] = audioInfo }.ToString());
+            }
+            if (route == "/api/v1/sync/heartbeat")
+            {
+                heartbeats.Add((string)JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult())["state"]);
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, "{\"agent\":{\"online\":true}}");
             }
             if (route == "/api/v1/sync/results")
             {
@@ -164,6 +171,18 @@ namespace CueGen.Test
             });
             return SyncApply.Run(config, options, 5, null,
                 new HttpClient(http), () => rekordboxRunning, audioDir);
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void ARunThatFailsBuildingItsReportNeverClaimsToBeIdle()
+        {
+            // A NUL in the mapping target makes the import list throw, after every track was handled.
+            config.PathMap = WorkflowPathMap.Parse("Z:=/\0", "test");
+
+            Assert.That(() => RunCommand(), Throws.ArgumentException);
+
+            Assert.That(heartbeats, Is.EqualTo(new[] { "syncing", "error" }));
         }
 
         [Test]

@@ -121,6 +121,9 @@ namespace CueGen.Sync
     {
         [JsonProperty("state")] public SyncHeartbeatState State { get; set; }
         [JsonProperty("message", NullValueHandling = NullValueHandling.Ignore)] public string Message { get; set; }
+        // Both or neither: orders the heartbeats of one run, so the server can drop one that arrives late.
+        [JsonProperty("run_id", NullValueHandling = NullValueHandling.Ignore)] public string RunId { get; set; }
+        [JsonProperty("sequence", NullValueHandling = NullValueHandling.Ignore)] public long? Sequence { get; set; }
     }
 
     public sealed class SyncStatusQuery

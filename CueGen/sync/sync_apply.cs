@@ -25,7 +25,8 @@ namespace CueGen.Sync
             Run(config, options, retention, taxonomy, null, null, audioDir);
 
         internal static SyncApplyReport Run(Config config, SyncClientOptions options, int retention, WorkflowTaxonomy taxonomy,
-            HttpClient http, Func<bool> isRunning, string audioDir = null, TimeSpan? heartbeatInterval = null)
+            HttpClient http, Func<bool> isRunning, string audioDir = null, TimeSpan? heartbeatInterval = null,
+            TimeSpan? heartbeatTimeout = null)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             if (options == null) throw new ArgumentNullException(nameof(options));
@@ -39,10 +40,11 @@ namespace CueGen.Sync
             using var journal = new SyncJournal(options.StatePath, config.DatabasePath, options.ServerUrl, config.DryRun);
             // A dry run reports nothing to the server, so it sends no presence either. The run is
             // created after the journal lock: a run refused on contention sends nothing.
-            using var heartbeat = config.DryRun ? null : new SyncHeartbeat(client, heartbeatInterval ?? SyncHeartbeat.DefaultInterval);
+            using var heartbeat = config.DryRun ? null : new SyncHeartbeat(client,
+                heartbeatInterval ?? SyncHeartbeat.DefaultInterval, heartbeatTimeout ?? SyncHeartbeat.DefaultTimeout);
             try
             {
-                heartbeat?.Send(SyncHeartbeatState.Syncing);
+                heartbeat?.SendSyncing();
                 var summary = new SyncApplyService(client, store, journal,
                     (c, beforeFetch) => applier.Apply(c, () =>
                     {
@@ -50,17 +52,19 @@ namespace CueGen.Sync
                         return client.GetTrack(c.TrackId, c.Revision);
                     }), audioDir: audio?.Directory,
                     mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
+                // Before the last state: a run that fails here must not have said it was idle.
+                var report = Report(summary);
                 if (summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning)
-                    heartbeat?.Send(SyncHeartbeatState.WaitingRekordbox, SyncHeartbeat.WaitingForRekordbox);
+                    heartbeat?.Complete(SyncHeartbeatState.WaitingRekordbox, SyncHeartbeat.WaitingForRekordbox);
                 else if (summary.Deferred)
-                    heartbeat?.Send(SyncHeartbeatState.Error, SyncHeartbeat.DeferredMessage(summary.DeferralReason));
+                    heartbeat?.Complete(SyncHeartbeatState.Error, SyncHeartbeat.DeferredMessage(summary.DeferralReason));
                 else
-                    heartbeat?.Send(SyncHeartbeatState.Idle);
-                return Report(summary);
+                    heartbeat?.Complete(SyncHeartbeatState.Idle);
+                return report;
             }
             catch (Exception)
             {
-                heartbeat?.Send(SyncHeartbeatState.Error, SyncHeartbeat.Failed);
+                heartbeat?.Complete(SyncHeartbeatState.Error, SyncHeartbeat.Failed);
                 throw;
             }
 
