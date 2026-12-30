@@ -10,7 +10,7 @@ All commands use the repository root as working directory unless stated otherwis
 - Mixed in Key is needed only for its embedded cue/energy path; phrase cues can use Rekordbox analysis alone.
 - Demucs/Python is required only for the optional stem feature, but no supported installation command is documented in this repository.
 
-The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 398 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
+The audit machine uses .NET SDK 8.0.423 from `@DEPENDENCIES_ROOT/dotnet-sdk-8`. NuGet packages are isolated under `@DEPENDENCIES_ROOT/rekordbot-nuget`. Release build and all 417 NUnit tests pass (also on Linux through `nix develop`). The build warns that `net6.0` is out of support and should be upgraded in a later phase.
 
 ## Restore
 
@@ -145,7 +145,7 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
     3. Quit Rekordbox and sync again: genres, energy, tags and cues are applied and the tracks leave the list.
   - On Linux the list needs a drive that leads to the folder (`--path-map Z:=/`): a track without one is left out with a warning. A dry run or a deferred run leaves the list as it was. A `rekordbot-import.xml` written by another program is never replaced. Failing to write the list only logs a warning.
   - Importing the audio file directly in Rekordbox works too. The next run with the same option applies genres and cues, even without a new server revision. An import without tags is recognised by its path, so keep `--path-map` correct (for example `Z:=/` under Wine) and leave the file in the folder.
-  - JSON: `ready_to_import` counts the files waiting for you (reported to the server as `skipped`, exit code 0). `retry` counts downloads to try again (disk space, conflict, network, server; local only, exit code 3). `import_xml` is the path of the list, `null` when the run did not update it or nothing ever waited (the dry run has no such key). `audio_path` gives the file; the dry run says `would-download` and requests no audio.
+  - JSON: `ready_to_import` counts the files waiting for you (reported to the server as `skipped`, exit code 0). `retry` counts downloads to try again (disk space, conflict, folder access, network, server; reported to the server as `failed` with a fixed reason, exit code 3). `import_xml` is the path of the list, `null` when the run did not update it or nothing ever waited (the dry run has no such key). `audio_path` gives the file; the dry run says `would-download` and requests no audio.
   - Turning the option on, off, or to another folder re-reads the whole feed once, so tracks skipped before are reconsidered.
   - Limits: if Rekordbox writes tags into the file, its sha256 changes and sync refuses it. Each waiting track costs one track request and one repeated report per run.
 - Before the first change of a run, `master.db` is copied to `master.db.sync-backup.<timestamp>.<guid>.db`, verified by size and sha256; only the newest `--sync-retain` (default 5, minimum 1) such backups of that database are kept. A run with nothing to change makes no backup.
@@ -153,7 +153,7 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
   - `skipped` with `Partially applied. Not written: …` means some values reached Rekordbox and the agent cannot represent the rest (an unmapped tag or an unknown genre); it is not retried, and the `changed` flag still says whether the database was modified. Extend the mapping table (and bump its `version`) to write more of them: a new version re-reads the feed once, so tracks already applied are reconsidered.
 - Retries: a `failed` or `skipped` track is not processed again by itself. When the owner asks the server to retry it, the next real run claims that request, processes the same revision again and reports the result with its `retry_id`. No edit of the track is needed.
   - Pending changes go first, then retries, oldest first. A retry never replaces another waiting change of the same track, and a retry the server no longer grants is left out.
-  - With Rekordbox open the retry is not claimed and waits. An unfinished retry (deferred, or download to try again) stays open on the server and counts in `pending`.
+  - With Rekordbox open the retry is not claimed and waits. A deferred retry stays open on the server and counts in `pending`. A failed download is reported and closes the retry, but the track stays in the journal, counts in `pending`, and the next run tries again without a new request.
   - JSON: each `planned` and `results` entry has a `retry_id`, `null` for an ordinary change. A dry run with `--db` lists the retries it would process but never claims or reports them.
   - With a server that has no retries, or cannot list them right now, the run logs a warning and handles the ordinary changes.
   - Give each machine its own agent token: the server lets the same token claim a retry twice, so a restart can resume it.

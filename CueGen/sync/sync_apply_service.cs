@@ -163,13 +163,14 @@ namespace CueGen.Sync
                     summary.Retry++;
                 if (outcome.Unapplied != null && outcome.Unapplied.Count != 0)
                     summary.Incomplete++;
-                if (journal.DryRun || outcome.Audio == SyncAudioState.Retry)
+                if (journal.DryRun)
                     continue;
 
                 // A ready track stays pending: the run after its manual import applies it without a new revision.
-                // An incomplete track stays pending too: the next run retries the cues a manual cue blocks.
+                // A failed download stays pending too: the next run resumes it.
+                // So does an incomplete track: the next run retries the cues a manual cue blocks.
                 // Reporting closes a retry, so its follow-up moves to the journal in the same save.
-                if (outcome.Audio != SyncAudioState.Ready && outcome.Unapplied == null)
+                if (outcome.Audio == SyncAudioState.None && outcome.Unapplied == null)
                     state.Pending.Remove(change);
                 else if (!item.Queued)
                     journal.Enqueue(change);
