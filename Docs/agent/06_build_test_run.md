@@ -200,14 +200,17 @@ services.rekordbot-sync = {
   tokenFile = "/home/dj/.config/rekordbot/token"; # mode 0600, outside the Nix store
   database = "/home/dj/copy/master.db";         # start with a copy
   pathMaps = [ "Z:=/" ];
-  # extraArgs = [ "--sync-retain=10" ];
-  # timer.enable = true;                        # then every timer.interval (15min) after the last run
+  # audioDir = "/home/dj/Music/rekordbot";      # download missing tracks here (--audio-dir)
+  # extraArgs = [ "--sync-retain=10" ];         # last on the command line, so they win
+  # timer.enable = true;                        # then every timer.interval (1min) after the last run
 };
 ```
 
 - Run once: `systemctl --user start rekordbot-sync`. Read the result: `journalctl --user -u rekordbot-sync`.
 - Exit code 3 (work left for the next run) counts as success for systemd: look for `deferred_reason` in the journal. Exit code 1 marks the unit as failed; the timer still tries again.
 - systemd runs one instance of the service at a time. A manual run during a service run on the same state file is refused by the sync lock, with exit code 1.
+- Keep `timer.interval` well below 180 s: the server shows an agent as offline after that long without activity.
+- `audioDir` must be an absolute path outside the Nix store. Evaluation warns when no `pathMaps` entry leads to it: tracks would be downloaded, but `rekordbot-import.xml` would stay empty.
 - The timer runs only while the user's systemd manager does, which means during a session unless lingering is enabled.
 
 ## CI and generated outputs
