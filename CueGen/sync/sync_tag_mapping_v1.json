@@ -1,5 +1,5 @@
 {
-  "version": "1",
+  "version": "2",
   "tags": {
     "main floor": {"category": "situations", "tag": "Main Floor"},
     "second floor": {"category": "situations", "tag": "Second Floor"},
@@ -9,6 +9,9 @@
     "build-up": {"category": "situations", "tag": "Build-up"},
     "build up": {"category": "situations", "tag": "Build-up"},
     "buildup": {"category": "situations", "tag": "Build-up"},
-    "peak time": {"category": "situations", "tag": "Peak Time"}
-  }
+    "peak time": {"category": "situations", "tag": "Peak Time"},
+    "acid": {"category": "genres", "tag": "Acid"},
+    "breakbeat": {"category": "genres", "tag": "Breakbeat"}
+  },
+  "ignored": ["hypnotic", "instrumental", "vocal"]
 }

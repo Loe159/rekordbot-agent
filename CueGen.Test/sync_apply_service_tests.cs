@@ -391,6 +391,30 @@ namespace CueGen.Test
         }
 
         [Test]
+        public void TheCurrentMappingReconsidersATrackLeftPartialByVersionOne()
+        {
+            tracks = (_, revision) =>
+            {
+                var body = JObject.Parse(Track(revision).Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                body["track"]["tags"] = new JArray("acid", "vocal");
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, body.ToString());
+            };
+            changes = cursor => cursor == null ? Page("c1", Change("x", RA)) : Page("c1");
+            var partial = new SyncTrackOutcome { Status = SyncResultStatus.Skipped, Reason = "Partially applied. Not written: tags \"acid\", tags \"vocal\"" };
+            Run("1", (_, _) => partial);
+            Assert.That(Status(reports.Single()), Is.EqualTo("skipped"));
+            Assert.That(Run("1").Processed, Is.Empty, "the same mapping leaves the track alone");
+
+            reports.Clear();
+            var summary = Run(SyncTagMapping.LoadDefault().Version);
+            Assert.That(summary.Snapshot, Is.True);
+            Assert.That(Status(reports.Single()), Is.EqualTo("applied"));
+            Assert.That(Revision(reports.Single()), Is.EqualTo(RA));
+            using var db = Open();
+            Assert.That(new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, "Genre"), Is.EquivalentTo(new[] { "House", "Acid" }));
+        }
+
+        [Test]
         public void UnconfirmedMissingReportStaysQueuedWithoutBlockingNewWork()
         {
             changes = _ => Page("c1", Change("x", RA));

@@ -288,27 +288,32 @@ namespace CueGen.Workflow
                 genres.Add((string)genre);
             }
 
-            // Server tags only reach the situations category; the others (moods, descriptors) are reported.
+            // Server tags reach the situations or genres category; ignored ones are skipped, unknown ones reported.
             var situations = new List<string>();
+            var tagGenres = new List<string>();
             foreach (var tag in track["tags"] as JArray ?? new JArray())
             {
                 if (tag.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)tag))
                     throw Invalid();
+                if (tags.IsIgnored((string)tag))
+                    continue;
                 var mapped = tags.Resolve((string)tag);
-                if (mapped == null)
+                var isGenre = mapped?.Category == SyncTagMapping.GenresKey;
+                if (mapped == null || isGenre && !taxonomy.Genres.Contains(mapped.Tag))
                 {
                     unwritten.Add($"tags \"{tag}\"");
                     continue;
                 }
-                if (!situations.Contains(mapped))
-                    situations.Add(mapped);
+                var target = isGenre ? tagGenres : situations;
+                if (!target.Contains(mapped.Tag))
+                    target.Add(mapped.Tag);
             }
 
             var energy = SyncEnergy(track);
 
             var desired = ParseSyncCues(track);
             var repository = new RekordboxWorkflowRepository(db);
-            var cleanupOnly = genres.Count == 0 && desired.Count == 0 && !energy.HasValue && situations.Count == 0;
+            var cleanupOnly = genres.Count == 0 && tagGenres.Count == 0 && desired.Count == 0 && !energy.HasValue && situations.Count == 0;
             var content = ResolveSync(repository, track, audio, cleanupOnly);
             var plan = repository.PlanSyncCues(content, desired);
             foreach (var item in plan.Unapplied)
@@ -316,15 +321,16 @@ namespace CueGen.Workflow
 
             var changes = new List<WorkflowImportChange>();
             string primary = null;
-            if (genres.Count > 0)
+            // Document genres replace the category; without any, a tag is only added to the owner's genres.
+            var genreTags = (genres.Count > 0 ? genres : repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Genres))
+                .Union(tagGenres, StringComparer.Ordinal).ToList();
+            if (genres.Count > 0 || tagGenres.Count > 0)
+                AddTagChange(changes, repository, content.ID, "my_tags.genres", taxonomy.Categories.Genres, genreTags);
+            if (genres.Count > 0 && config.WriteGenreColumn)
             {
-                AddTagChange(changes, repository, content.ID, "my_tags.genres", taxonomy.Categories.Genres, genres);
-                if (config.WriteGenreColumn)
-                {
-                    primary = genres[0];
-                    repository.ValidateGenrePreflight(primary);
-                    AddScalarChange(changes, "genre", repository.GetGenreName(content), primary);
-                }
+                primary = genres[0];
+                repository.ValidateGenrePreflight(primary);
+                AddScalarChange(changes, "genre", repository.GetGenreName(content), primary);
             }
             if (energy.HasValue)
                 AddScalarChange(changes, "energy", content.Rating, energy.Value);
@@ -342,7 +348,7 @@ namespace CueGen.Workflow
             {
                 if (changes.Any(c => c.Field == "genre" || c.Field == "energy"))
                     repository.UpdateMetadata(content, null, energy, changes.Any(c => c.Field == "genre") ? repository.EnsureGenre(primary) : null);
-                if (changes.Any(c => c.Field == "my_tags.genres")) repository.SyncCategory(content.ID, taxonomy.Categories.Genres, genres);
+                if (changes.Any(c => c.Field == "my_tags.genres")) repository.SyncCategory(content.ID, taxonomy.Categories.Genres, genreTags);
                 if (changes.Any(c => c.Field == "my_tags.situations"))
                     repository.SyncCategory(content.ID, taxonomy.Categories.Situations,
                         repository.GetAssignedTagNames(content.ID, taxonomy.Categories.Situations).Union(situations, StringComparer.Ordinal));

@@ -226,6 +226,121 @@ namespace CueGen.Test
             }
         }
 
+        private string[] Assigned(string category)
+        {
+            using var db = Open();
+            return new RekordboxWorkflowRepository(db).GetAssignedTagNames(Id, category).ToArray();
+        }
+
+        // Leaves the track with exactly one hand-set genre and one hand-set situation.
+        private void SetOwnerTags()
+        {
+            using var db = Open();
+            db.Execute("DELETE FROM djmdSongMyTag WHERE ContentID=?", Id);
+            db.Insert(new MyTag { ID = "5002", UUID = "g2", Name = "Hardgroove", ParentId = Root(db, "Genre"), Seq = 1, Attribute = 0 });
+            db.Insert(new SongMyTag { ID = "keptgenre", UUID = "kg", MyTagID = "5002", ContentID = Id, TrackNo = 1 });
+            db.Insert(new MyTag { ID = "5004", UUID = "s2", Name = "Midnight", ParentId = Root(db, "Situation"), Seq = 1, Attribute = 0 });
+            db.Insert(new SongMyTag { ID = "keepmid", UUID = "km", MyTagID = "5004", ContentID = Id, TrackNo = 1 });
+        }
+
+        [Test]
+        public void AcidAndBreakbeatTagsJoinTheDocumentGenresOnce()
+        {
+            var document = Document(tags: "['acid','Breakbeat']");
+            AssertOutcome(Apply(document), SyncResultStatus.Applied, changed: true);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "House", "Acid", "Breakbeat" }));
+
+            var applied = File.ReadAllBytes(path);
+            AssertOutcome(Apply(document), SyncResultStatus.Applied);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(applied));
+        }
+
+        [Test]
+        public void AGenreTagWithoutDocumentGenresKeepsTheOwnersTagsAndTheGenreColumn()
+        {
+            SetOwnerTags();
+            config.WriteGenreColumn = true;
+            AssertOutcome(Apply(Document(genres: "[]", cues: "[]", tags: "['acid']")), SyncResultStatus.Applied, changed: true);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "Hardgroove", "Acid" }));
+            Assert.That(Assigned("Situation"), Is.EquivalentTo(new[] { "Midnight" }));
+            using var db = Open();
+            Assert.That(db.ExecuteScalar<string>("SELECT GenreID FROM djmdContent WHERE ID=?", Id), Is.Null);
+            Assert.That(db.Table<Genre>().Count(), Is.Zero);
+        }
+
+        [Test]
+        public void IgnoredTagsAreNeitherWrittenNorReported()
+        {
+            // Rekordbox ships its own "Vocal" My Tag, so compare with the untouched library.
+            const string count = "SELECT COUNT(*) FROM djmdMyTag WHERE lower(Name) IN ('hypnotic','instrumental','vocal')";
+            int before;
+            using (var original = Open())
+                before = original.ExecuteScalar<int>(count);
+            AssertOutcome(Apply(Document(tags: "['hypnotic','instrumental','vocal']")), SyncResultStatus.Applied, changed: true);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "House" }));
+            using var db = Open();
+            Assert.That(db.ExecuteScalar<int>(count), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void OnlyTheUnknownTagIsReportedNextToMappedAndIgnoredOnes()
+        {
+            AssertOutcome(Apply(Document(tags: "['acid','vocal','uplifting']")), SyncResultStatus.Skipped,
+                "Partially applied. Not written: tags \"uplifting\"", changed: true);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "House", "Acid" }));
+        }
+
+        [Test]
+        public void ATrackWithOnlyIgnoredTagsHasNothingToManage()
+        {
+            var before = File.ReadAllBytes(path);
+            AssertOutcome(Apply(Document(genres: "[]", cues: "[]", tags: "['hypnotic','instrumental','vocal']")),
+                SyncResultStatus.Skipped, SyncReasons.NoManagedFields);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(Backups(), Is.Empty);
+        }
+
+        [Test]
+        public void TheSameGenreFromTheDocumentAndATagIsWrittenOnce()
+        {
+            AssertOutcome(Apply(Document(genres: "['Acid']", tags: "['acid']")), SyncResultStatus.Applied, changed: true);
+            Assert.That(Assigned("Genre"), Is.EqualTo(new[] { "Acid" }));
+        }
+
+        [Test]
+        public void DryRunReportsAGenreTagWithoutWritingIt()
+        {
+            config.DryRun = true;
+            guard = NewGuard();
+            var before = File.ReadAllBytes(path);
+            AssertOutcome(Apply(Document(genres: "[]", cues: "[]", tags: "['acid']")), SyncResultStatus.Applied, changed: true);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void ARefusedGenreTagWriteRollsBackEveryTag()
+        {
+            SetOwnerTags();
+            // The genre goes first: refusing only the situation proves the genre is rolled back with it.
+            using (var db = Open())
+                db.Execute("CREATE TRIGGER refuse BEFORE INSERT ON djmdSongMyTag WHEN (SELECT Name FROM djmdMyTag WHERE ID=NEW.MyTagID)='Lounge' BEGIN SELECT RAISE(ABORT,'no'); END");
+            AssertOutcome(Apply(Document(genres: "[]", cues: "[]", tags: "['acid','lounge']")), SyncResultStatus.Failed,
+                SyncReasons.DatabaseWriteFailed);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "Hardgroove" }));
+            Assert.That(Assigned("Situation"), Is.EquivalentTo(new[] { "Midnight" }));
+        }
+
+        [Test]
+        public void AGenreTagOutsideACustomTaxonomyIsReported()
+        {
+            var taxonomy = WorkflowTaxonomy.LoadDefault();
+            taxonomy.Genres = taxonomy.Genres.Where(g => g != "Acid").ToList();
+            importer = new WorkflowImportService(config, taxonomy);
+            AssertOutcome(Apply(Document(tags: "['acid']")), SyncResultStatus.Skipped,
+                "Partially applied. Not written: tags \"acid\"", changed: true);
+            Assert.That(Assigned("Genre"), Is.EquivalentTo(new[] { "House" }));
+        }
+
         [Test]
         public void AFailedWriteLeavesEnergyAndTagsUntouched()
         {
