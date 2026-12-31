@@ -409,6 +409,7 @@ namespace CueGen.Test
             File.SetLastWriteTimeUtc(file, time);
         }
 
+        [Platform("Linux,Win")]
         [TestCase(1)]
         [TestCase(4)]
         public void AnUnchangedPassCostsTheSameWhateverWaits(int waiting)
@@ -424,9 +425,8 @@ namespace CueGen.Test
             Assert.That(RequestCounts(), Is.EqualTo(new[] { 2, 1, 1, 0, 0 }), "heartbeats, changes, retries, tracks, results");
             Assert.That(http.Requests.Count, Is.EqualTo(4));
 
-            ScrambleUnnoticed(path);
             ScrambleUnnoticed(FilePath);
-            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(waiting), "neither the database nor the audio is read");
+            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(waiting), "audio contents are not read");
         }
 
         [Test]
@@ -480,13 +480,37 @@ namespace CueGen.Test
         public void ARekordboxImportBetweenUnchangedPassesIsAppliedByTheNextOne()
         {
             RunCommand();
-            Assert.That(RunCommand().Summary.Unchanged, Is.EqualTo(1));
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+                Assert.That(RunCommand().Summary.Unchanged, Is.EqualTo(1));
 
             Import(FilePath, Isrc);
 
             Assert.That(Outcome(RunCommand().Summary).Status, Is.EqualTo(SyncResultStatus.Applied));
             Assert.That(HasHouse(), Is.True);
             Assert.That(File.ReadAllText(JournalPath), Does.Not.Contain("waiting"));
+        }
+
+        [Test]
+        public void ReplacementDatabaseWithMatchingSizeAndMtimeIsRechecked()
+        {
+            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(1));
+            var original = new FileInfo(path);
+            var replacement = path + ".replacement";
+            File.Copy(path, replacement);
+            using (var db = new SQLiteConnection(new Generator(new Config
+            {
+                DatabasePath = replacement, UseSqlCipher = false
+            }).ConnectionString))
+                db.Execute("UPDATE djmdContent SET FolderPath=?, ISRC=? WHERE ID=?", FilePath, Isrc, Id);
+            File.SetLastWriteTimeUtc(replacement, original.LastWriteTimeUtc);
+            Assert.That(new FileInfo(replacement).Length, Is.EqualTo(original.Length));
+            Assert.That(File.GetLastWriteTimeUtc(replacement), Is.EqualTo(original.LastWriteTimeUtc));
+            File.Move(replacement, path, overwrite: true);
+
+            var summary = RunCommand().Summary;
+            Assert.That(summary.ReadyToImport, Is.Zero);
+            Assert.That(Outcome(summary).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(HasHouse(), Is.True);
         }
 
         [Test]
@@ -532,6 +556,7 @@ namespace CueGen.Test
             Assert.That(reports.Count, Is.EqualTo(sent));
         }
 
+        [Platform("Linux,Win")]
         [TestCase("database")]
         [TestCase("audio time")]
         [TestCase("path map")]
@@ -582,6 +607,8 @@ namespace CueGen.Test
             File.CreateSymbolicLink(path, target);
             Run();
             Assert.That(Run().Unchanged, Is.Zero);
+            Assert.That(TrackRequests(), Is.EqualTo(2));
+            Assert.That(reports, Has.Count.EqualTo(1), "a full check does not duplicate the confirmed report");
         }
 
         [Test]
@@ -590,7 +617,7 @@ namespace CueGen.Test
             reportsDown = true;
             Assert.That(RunCommand().Summary.Unacknowledged, Is.EqualTo(1));
             var waiting = RunCommand();
-            Assert.That(waiting.Summary.Unchanged, Is.EqualTo(1));
+            Assert.That(waiting.Summary.Unchanged, Is.EqualTo(OperatingSystem.IsLinux() || OperatingSystem.IsWindows() ? 1 : 0));
             Assert.That(waiting.Summary.Unacknowledged, Is.EqualTo(1));
             Assert.That(waiting.NothingNew, Is.False);
 
@@ -608,7 +635,7 @@ namespace CueGen.Test
             File.Delete(XmlPath);
 
             var report = RunCommand();
-            Assert.That(report.NothingNew, Is.True);
+            Assert.That(report.NothingNew, Is.EqualTo(OperatingSystem.IsLinux() || OperatingSystem.IsWindows()));
             Assert.That(report.ImportXmlPath, Is.EqualTo(XmlPath));
             Assert.That(File.ReadAllBytes(XmlPath), Is.EqualTo(listed));
         }

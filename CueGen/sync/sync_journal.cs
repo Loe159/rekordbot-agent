@@ -101,7 +101,7 @@ namespace CueGen.Sync
                 throw new InvalidDataException(
                     $"The sync journal {path} is corrupt; move it away and run --sync --dryrun to review a full resync");
             state.Waiting = (state.Waiting ?? new List<SyncWaiting>())
-                .Where(w => w != null && !string.IsNullOrEmpty(w.AudioPath) && !string.IsNullOrEmpty(w.Fingerprint)
+                .Where(w => w != null && !string.IsNullOrEmpty(w.AudioPath) && !string.IsNullOrEmpty(w.OperationId)
                     && state.Pending.Any(c => c.TrackId == w.TrackId && c.Revision == w.Revision && c.Change == SyncChangeKind.Upsert))
                 .GroupBy(w => w.TrackId).Select(g => g.First()).ToList();
             return state;

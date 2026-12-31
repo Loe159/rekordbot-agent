@@ -188,7 +188,7 @@ namespace CueGen.Sync
                 if (!item.Queued)
                     openRetries--;
                 var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason, item.RetryId);
-                if (outcome.Audio == SyncAudioState.Ready && outcome.Fingerprint != null)
+                if (outcome.Audio == SyncAudioState.Ready)
                     state.Waiting.Add(new SyncWaiting
                     {
                         TrackId = change.TrackId,

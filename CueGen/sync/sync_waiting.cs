@@ -16,7 +16,7 @@ namespace CueGen.Sync
     {
         [JsonProperty("track_id")] public string TrackId { get; set; }
         [JsonProperty("revision")] public string Revision { get; set; }
-        [JsonProperty("fingerprint")] public string Fingerprint { get; set; }
+        [JsonProperty("fingerprint", NullValueHandling = NullValueHandling.Ignore)] public string Fingerprint { get; set; }
         [JsonProperty("checked_at")] public DateTime CheckedAt { get; set; }
         // The ready result already queued for the server (without a retry id), so a new check does not report it again.
         [JsonProperty("operation_id")] public string OperationId { get; set; }
@@ -26,7 +26,7 @@ namespace CueGen.Sync
     }
 
     /// <summary>
-    /// Decides whether a <see cref="SyncWaiting"/> entry still holds, from file sizes and times only.
+    /// Decides whether a <see cref="SyncWaiting"/> entry still holds, from file metadata and matching options.
     /// Every option that can change how a track is matched or listed must be part of the fingerprint.
     /// </summary>
     internal sealed class SyncWaitingCheck
@@ -48,7 +48,7 @@ namespace CueGen.Sync
             });
         }
 
-        public string DatabaseStamp() => Stamp(databasePath);
+        public string DatabaseStamp() => SyncDatabaseStamp.Read(databasePath);
 
         /// <summary>Returns null, which matches nothing, when a file is missing or is a link.</summary>
         public string Fingerprint(string databaseStamp, string audioPath)
@@ -64,7 +64,7 @@ namespace CueGen.Sync
         public bool Holds(SyncWaiting entry, string databaseStamp)
         {
             var age = DateTime.UtcNow - entry.CheckedAt.ToUniversalTime();
-            return age >= TimeSpan.Zero && age < MaxAge
+            return !string.IsNullOrEmpty(entry.Fingerprint) && age >= TimeSpan.Zero && age < MaxAge
                 && entry.Fingerprint == Fingerprint(databaseStamp, entry.AudioPath);
         }
 
