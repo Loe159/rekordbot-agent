@@ -12,6 +12,9 @@ namespace CueGen.Sync
         public string BackupPath { get; set; }
         // Rekordbox XML listing the tracks ready to import; null when there is no current file.
         public string ImportXmlPath { get; set; }
+        // Everything still waits as an earlier run said. Never true for a dry run, which checks in full.
+        public bool NothingNew => !Summary.Deferred && Summary.Changes.Count == 0 && BackupPath == null
+            && Summary.Pending == 0 && Summary.Unacknowledged == 0 && Summary.Processed.All(p => p.Outcome.Unchanged);
     }
 
     /// <summary>
@@ -38,7 +41,9 @@ namespace CueGen.Sync
             SyncHeartbeat presence = null;
             var audio = audioDir == null ? null : new SyncAudioStore(client, audioDir, config.DryRun,
                 activity => presence?.SetActivity(activity));
-            var applier = new SyncTrackApplier(new WorkflowImportService(config, taxonomy), guard, audio);
+            var mappingVersion = SyncTagMapping.LoadDefault().Version;
+            var applier = new SyncTrackApplier(new WorkflowImportService(config, taxonomy), guard, audio,
+                waiting: audio == null ? null : new SyncWaitingCheck(config, taxonomy, audio.Directory, mappingVersion));
             using var journal = new SyncJournal(options.StatePath, config.DatabasePath, options.ServerUrl, config.DryRun);
             // A dry run reports nothing to the server, so it sends no presence either. The run is
             // created after the journal lock: a run refused on contention sends nothing.
@@ -49,12 +54,12 @@ namespace CueGen.Sync
             {
                 heartbeat?.SendSyncing();
                 var summary = new SyncApplyService(client, store, journal,
-                    (c, beforeFetch) => applier.Apply(c, () =>
+                    (c, beforeFetch, known) => applier.Apply(c, () =>
                     {
                         beforeFetch();
                         return client.GetTrack(c.TrackId, c.Revision);
-                    }), audioDir: audio?.Directory,
-                    mappingVersion: SyncTagMapping.LoadDefault().Version).Run();
+                    }, known), audioDir: audio?.Directory,
+                    mappingVersion: mappingVersion).Run();
                 // Before the last state: a run that fails here must not have said it was idle.
                 var report = Report(summary);
                 if (summary.Deferred && summary.DeferralReason == SyncDeferral.RekordboxRunning)

@@ -30,6 +30,8 @@ namespace CueGen.Sync
         // Work left for the next run, without the tracks that only wait for a manual import.
         public int Pending { get; set; }
         public int ReadyToImport { get; set; }
+        // Ready tracks whose last check still holds: nothing was fetched, read or reported for them.
+        public int Unchanged { get; set; }
         // Tracks whose validated cues could not all be written: reported failed, retried next run.
         public int Incomplete { get; set; }
         public int Retry { get; set; }
@@ -67,7 +69,8 @@ namespace CueGen.Sync
         private readonly SyncStateStore store;
         private readonly SyncJournal journal;
         // The action must run just before the track is fetched, once the database is known to be writable.
-        private readonly Func<SyncChange, Action, SyncTrackOutcome> apply;
+        // The last check of a ready track comes along, except for a retry: the owner asked for the full work.
+        private readonly Func<SyncChange, Action, SyncWaiting, SyncTrackOutcome> apply;
         private readonly int pageSize;
         private readonly string audioDir;
         private readonly string mappingVersion;
@@ -75,7 +78,7 @@ namespace CueGen.Sync
         private readonly HashSet<SyncResultRequest> missingTargets = new HashSet<SyncResultRequest>();
 
         public SyncApplyService(SyncClient client, SyncStateStore store, SyncJournal journal,
-            Func<SyncChange, Action, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null, string mappingVersion = null)
+            Func<SyncChange, Action, SyncWaiting, SyncTrackOutcome> apply, int pageSize = 100, string audioDir = null, string mappingVersion = null)
         {
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             this.store = store ?? throw new ArgumentNullException(nameof(store));
@@ -106,6 +109,7 @@ namespace CueGen.Sync
                 // A snapshot omits deleted tracks: their pending revisions can never be applied.
                 var present = new HashSet<string>(pass.Changes.Select(c => c.TrackId));
                 state.Pending.RemoveAll(c => !present.Contains(c.TrackId));
+                state.Waiting.RemoveAll(w => !present.Contains(w.TrackId));
             }
             foreach (var change in pass.Changes)
                 journal.Enqueue(change);
@@ -130,10 +134,11 @@ namespace CueGen.Sync
             foreach (var item in work)
             {
                 var change = item.Change;
+                var known = state.Waiting.Find(w => w.TrackId == change.TrackId && w.Revision == change.Revision);
                 SyncTrackOutcome outcome;
                 try
                 {
-                    outcome = apply(change, () => Claim(item));
+                    outcome = apply(change, () => Claim(item), item.RetryId == null && !journal.DryRun ? known : null);
                 }
                 catch (RetryRefusedException)
                 {
@@ -159,6 +164,11 @@ namespace CueGen.Sync
                 }
                 if (outcome.Audio == SyncAudioState.Ready)
                     summary.ReadyToImport++;
+                if (outcome.Unchanged)
+                {
+                    summary.Unchanged++;
+                    continue;
+                }
                 if (outcome.Audio == SyncAudioState.Retry)
                     summary.Retry++;
                 if (outcome.Unapplied != null && outcome.Unapplied.Count != 0)
@@ -170,6 +180,7 @@ namespace CueGen.Sync
                 // A failed download stays pending too: the next run resumes it.
                 // So does an incomplete track: the next run retries the cues a manual cue blocks.
                 // Reporting closes a retry, so its follow-up moves to the journal in the same save.
+                state.Waiting.RemoveAll(w => w.TrackId == change.TrackId);
                 if (outcome.Audio == SyncAudioState.None && outcome.Unapplied == null)
                     state.Pending.Remove(change);
                 else if (!item.Queued)
@@ -177,7 +188,20 @@ namespace CueGen.Sync
                 if (!item.Queued)
                     openRetries--;
                 var operationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason, item.RetryId);
-                if (state.Results.All(r => r.OperationId != operationId))
+                if (outcome.Audio == SyncAudioState.Ready && outcome.Fingerprint != null)
+                    state.Waiting.Add(new SyncWaiting
+                    {
+                        TrackId = change.TrackId,
+                        Revision = change.Revision,
+                        Fingerprint = outcome.Fingerprint,
+                        CheckedAt = DateTime.UtcNow,
+                        OperationId = SyncClient.OperationId(change.TrackId, change.Revision, outcome.Status, outcome.Reason),
+                        Title = outcome.Title,
+                        Artist = outcome.Artist,
+                        AudioPath = outcome.AudioPath
+                    });
+                // The same ready answer after a new check was already queued, and is resent until acknowledged.
+                if (known?.OperationId != operationId && state.Results.All(r => r.OperationId != operationId))
                     state.Results.Add(new SyncResultRequest
                     {
                         OperationId = operationId,

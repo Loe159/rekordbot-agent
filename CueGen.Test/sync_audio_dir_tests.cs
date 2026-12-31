@@ -1,5 +1,6 @@
 using CueGen.Sync;
 using CueGen.Workflow;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using SQLite;
@@ -149,20 +150,21 @@ namespace CueGen.Test
             var serverUrl = SyncClientTests.Options().ServerUrl;
             var guard = new SyncWriteGuard(path, isRunning: () => false, dryRun: config.DryRun);
             var store = download ? new SyncAudioStore(client, audioDir, config.DryRun) : null;
-            var applier = new SyncTrackApplier(new WorkflowImportService(config), guard, store);
+            var applier = new SyncTrackApplier(new WorkflowImportService(config), guard, store,
+                waiting: store == null ? null : new SyncWaitingCheck(config, null, audioDir, null));
             using var journal = new SyncJournal(statePath, path, serverUrl, config.DryRun);
             return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal,
-                (c, beforeFetch) => applier.Apply(c, () =>
+                (c, beforeFetch, known) => applier.Apply(c, () =>
                 {
                     beforeFetch();
                     return client.GetTrack(c.TrackId, c.Revision);
-                }), audioDir: store?.Directory).Run();
+                }, known), audioDir: store?.Directory).Run();
         }
 
         private string XmlPath => Path.Combine(audioDir, SyncImportXml.FileName);
         private int Tracks() => XDocument.Load(XmlPath).Descendants("TRACK").Count();
 
-        private SyncApplyReport RunCommand(bool rekordboxRunning = false)
+        private SyncApplyReport RunCommand(bool rekordboxRunning = false, WorkflowTaxonomy taxonomy = null)
         {
             var options = SyncClientOptions.Load(name => name switch
             {
@@ -171,7 +173,7 @@ namespace CueGen.Test
                 SyncClientOptions.StatePathVariable => statePath,
                 _ => null
             });
-            return SyncApply.Run(config, options, 5, null,
+            return SyncApply.Run(config, options, 5, taxonomy,
                 new HttpClient(http), () => rekordboxRunning, audioDir);
         }
 
@@ -396,6 +398,37 @@ namespace CueGen.Test
             Assert.That((string)reports.Last()["reason"], Is.EqualTo(reason), "fixed text, without any path or exception detail");
         }
 
+        private int[] RequestCounts() => new[] { "heartbeat", "changes", "retries", "tracks/", "results" }
+            .Select(route => http.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/api/v1/sync/" + route))).ToArray();
+
+        // Same size and time, other bytes: whoever still reads the file notices.
+        private static void ScrambleUnnoticed(string file)
+        {
+            var time = File.GetLastWriteTimeUtc(file);
+            File.WriteAllBytes(file, new byte[new FileInfo(file).Length]);
+            File.SetLastWriteTimeUtc(file, time);
+        }
+
+        [TestCase(1)]
+        [TestCase(4)]
+        public void AnUnchangedPassCostsTheSameWhateverWaits(int waiting)
+        {
+            foreach (var id in new[] { "y", "z", "w" }.Take(waiting - 1))
+                feed[id] = RB;
+            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(waiting));
+
+            http.Requests.Clear();
+            var second = RunCommand().Summary;
+            Assert.That(second.ReadyToImport, Is.EqualTo(waiting));
+            Assert.That(second.Pending, Is.Zero);
+            Assert.That(RequestCounts(), Is.EqualTo(new[] { 2, 1, 1, 0, 0 }), "heartbeats, changes, retries, tracks, results");
+            Assert.That(http.Requests.Count, Is.EqualTo(4));
+
+            ScrambleUnnoticed(path);
+            ScrambleUnnoticed(FilePath);
+            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(waiting), "neither the database nor the audio is read");
+        }
+
         [Test]
         public void DownloadsThenAppliesAfterTheManualImportWithoutANewRevision()
         {
@@ -413,10 +446,10 @@ namespace CueGen.Test
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(database), "a download never writes to Rekordbox");
             Assert.That(Backups(), Is.Empty);
 
-            // Still waiting: same report, no second download.
+            // Still waiting: no second report, no second download.
             Assert.That(Run().ReadyToImport, Is.EqualTo(1));
             Assert.That(AudioRequests().Length, Is.EqualTo(2), "one manifest and one file");
-            Assert.That((string)reports[1]["operation_id"], Is.EqualTo((string)reports[0]["operation_id"]));
+            Assert.That(reports.Count, Is.EqualTo(1));
 
             Import(FilePath, Isrc);
             var applied = Run();
@@ -429,6 +462,168 @@ namespace CueGen.Test
             Assert.That(Run().Processed, Is.Empty);
             Assert.That(Backups().Length, Is.EqualTo(1));
             Assert.That(HotCues(), Is.EqualTo(1));
+        }
+
+        private string JournalPath => Directory.GetFiles(dir, "*.journal.json", SearchOption.AllDirectories).Single();
+
+        private void EditJournal(Action<JObject> edit)
+        {
+            var journal = JsonConvert.DeserializeObject<JObject>(File.ReadAllText(JournalPath),
+                new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
+            edit(journal);
+            File.WriteAllText(JournalPath, journal.ToString());
+        }
+
+        private int TrackRequests() => http.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/api/v1/sync/tracks/"));
+
+        [Test]
+        public void ARekordboxImportBetweenUnchangedPassesIsAppliedByTheNextOne()
+        {
+            RunCommand();
+            Assert.That(RunCommand().Summary.Unchanged, Is.EqualTo(1));
+
+            Import(FilePath, Isrc);
+
+            Assert.That(Outcome(RunCommand().Summary).Status, Is.EqualTo(SyncResultStatus.Applied));
+            Assert.That(HasHouse(), Is.True);
+            Assert.That(File.ReadAllText(JournalPath), Does.Not.Contain("waiting"));
+        }
+
+        [Test]
+        public void AnImportMadeWhileRekordboxWasOpenIsAppliedOnceItCloses()
+        {
+            RunCommand();
+            Import(FilePath, Isrc);
+
+            var open = RunCommand(rekordboxRunning: true);
+            Assert.That(open.Summary.Deferred, Is.True, "an unchanged track must not hide an open Rekordbox");
+            Assert.That(open.NothingNew, Is.False);
+            Assert.That((string)heartbeats.Last()["state"], Is.EqualTo("waiting_rekordbox"));
+
+            Assert.That(Outcome(RunCommand().Summary).Status, Is.EqualTo(SyncResultStatus.Applied));
+        }
+
+        [Test]
+        public void ANewRevisionIsProcessedAtOnce()
+        {
+            RunCommand();
+            feed["x"] = new string('b', RA.Length);
+            EditJournal(j => j["cursor"] = "elsewhere"); // the fake feed only answers a snapshot
+
+            Assert.That(RunCommand().Summary.Unchanged, Is.Zero);
+            Assert.That(TrackRequests(), Is.EqualTo(2));
+            Assert.That((string)reports.Last()["revision"], Is.EqualTo(feed["x"]));
+        }
+
+        [Test]
+        public void ARequestedRetryOfAnUnchangedTrackIsClaimedAndReported()
+        {
+            RunCommand();
+            retry = 7;
+
+            Assert.That(RunCommand().Summary.Unchanged, Is.Zero);
+            Assert.That(claims, Is.EqualTo(1));
+            Assert.That((long)reports.Last()["retry_id"], Is.EqualTo(7));
+
+            // The next full check does not report the ready track again.
+            var sent = reports.Count;
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-5));
+            Assert.That(RunCommand().Summary.Unchanged, Is.Zero);
+            Assert.That(reports.Count, Is.EqualTo(sent));
+        }
+
+        [TestCase("database")]
+        [TestCase("audio time")]
+        [TestCase("path map")]
+        [TestCase("genre option")]
+        [TestCase("taxonomy")]
+        [TestCase("old check")]
+        [TestCase("check in the future")]
+        [TestCase("no saved check")]
+        public void AnythingTheAnswerDependsOnCausesOneFullCheck(string cause)
+        {
+            WorkflowTaxonomy taxonomy = null;
+            RunCommand();
+            Assert.That(RunCommand().Summary.Unchanged, Is.EqualTo(1));
+            switch (cause)
+            {
+                case "database": File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-5)); break;
+                case "audio time": File.SetLastWriteTimeUtc(FilePath, DateTime.UtcNow.AddMinutes(-5)); break;
+                case "path map": config.PathMap = WorkflowPathMap.Parse("Y:=/;Z:=" + dir, "test"); break;
+                case "genre option": config.WriteGenreColumn = !config.WriteGenreColumn; break;
+                case "taxonomy": taxonomy = WorkflowTaxonomy.LoadDefault(); break;
+                case "old check": EditJournal(j => j["waiting"][0]["checked_at"] = DateTime.UtcNow.AddMinutes(-61).ToString("o")); break;
+                case "check in the future": EditJournal(j => j["waiting"][0]["checked_at"] = DateTime.UtcNow.AddDays(1).ToString("o")); break;
+                case "no saved check": EditJournal(j => j.Remove("waiting")); break;
+            }
+
+            Assert.That(RunCommand(taxonomy: taxonomy).Summary.Unchanged, Is.Zero, cause);
+            Assert.That(TrackRequests(), Is.EqualTo(2), cause);
+            Assert.That(RunCommand(taxonomy: taxonomy).Summary.Unchanged, Is.EqualTo(1), "back to cheap passes");
+        }
+
+        [Test]
+        public void ADeletedAudioFileIsDownloadedAgain()
+        {
+            RunCommand();
+            File.Delete(FilePath);
+
+            Assert.That(RunCommand().Summary.ReadyToImport, Is.EqualTo(1));
+            Assert.That(File.ReadAllBytes(FilePath), Is.EqualTo(Abc));
+        }
+
+        [Test]
+        [Platform("Linux")]
+        public void ALinkedDatabaseIsAlwaysCheckedInFull()
+        {
+            // A link keeps its own time when Rekordbox writes to its target.
+            var target = path + ".target";
+            File.Move(path, target);
+            File.CreateSymbolicLink(path, target);
+            Run();
+            Assert.That(Run().Unchanged, Is.Zero);
+        }
+
+        [Test]
+        public void AnUnacknowledgedReportIsSentAgainByAnUnchangedPass()
+        {
+            reportsDown = true;
+            Assert.That(RunCommand().Summary.Unacknowledged, Is.EqualTo(1));
+            var waiting = RunCommand();
+            Assert.That(waiting.Summary.Unchanged, Is.EqualTo(1));
+            Assert.That(waiting.Summary.Unacknowledged, Is.EqualTo(1));
+            Assert.That(waiting.NothingNew, Is.False);
+
+            reportsDown = false;
+            Assert.That(RunCommand().Summary.Unacknowledged, Is.Zero);
+            Assert.That((string)reports.Single()["reason"], Is.EqualTo(SyncReasons.AudioReady));
+        }
+
+        [Test]
+        public void AnUnchangedPassStillWritesTheImportList()
+        {
+            config.PathMap = WorkflowPathMap.Parse("Z:=/", "test");
+            RunCommand();
+            var listed = File.ReadAllBytes(XmlPath);
+            File.Delete(XmlPath);
+
+            var report = RunCommand();
+            Assert.That(report.NothingNew, Is.True);
+            Assert.That(report.ImportXmlPath, Is.EqualTo(XmlPath));
+            Assert.That(File.ReadAllBytes(XmlPath), Is.EqualTo(listed));
+        }
+
+        [Test]
+        public void ADryRunChecksAWaitingTrackInFull()
+        {
+            RunCommand();
+            var journal = File.ReadAllBytes(JournalPath);
+            config.DryRun = true;
+
+            var planned = RunCommand();
+            Assert.That(planned.Summary.Unchanged, Is.Zero);
+            Assert.That(TrackRequests(), Is.EqualTo(2));
+            Assert.That(File.ReadAllBytes(JournalPath), Is.EqualTo(journal));
         }
 
         [Test]

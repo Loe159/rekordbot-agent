@@ -161,7 +161,7 @@ namespace CueGen.Test
             Func<SyncChange, Action, SyncTrackOutcome> effective = Apply;
             if (wrap != null)
                 effective = (change, beforeFetch) => wrap(change, c => Apply(c, beforeFetch));
-            return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal, effective, pageSize, mappingVersion: mappingVersion).Run();
+            return new SyncApplyService(client, new SyncStateStore(statePath, serverUrl), journal, (c, beforeFetch, _) => effective(c, beforeFetch), pageSize, mappingVersion: mappingVersion).Run();
         }
 
         [Test]

@@ -288,7 +288,7 @@ namespace CueGen.Console
                 var taxonomy = string.IsNullOrWhiteSpace(TaxonomyPath) ? null : WorkflowTaxonomy.Load(TaxonomyPath);
                 var report = SyncApply.Run(Config, options, SyncRetain, taxonomy, AudioDir);
                 var summary = report.Summary;
-                System.Console.Out.WriteLine(JsonConvert.SerializeObject(SyncOutput(report), Formatting.Indented));
+                System.Console.Out.WriteLine(JsonConvert.SerializeObject(SyncOutput(report), report.NothingNew ? Formatting.None : Formatting.Indented));
                 if (Config.DryRun)
                     return 0;
                 return summary.Deferred || summary.Pending > 0 || summary.Unacknowledged > 0 ? 3 : 0;
@@ -356,6 +356,7 @@ namespace CueGen.Console
                 skipped = final.Count(p => p.Outcome.Status == SyncResultStatus.Skipped),
                 failed = final.Count(p => p.Outcome.Status == SyncResultStatus.Failed),
                 ready_to_import = summary.ReadyToImport,
+                unchanged = summary.Unchanged,
                 import_xml = report.ImportXmlPath,
                 incomplete = summary.Incomplete,
                 retry = summary.Retry,
