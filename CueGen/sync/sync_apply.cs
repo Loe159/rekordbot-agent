@@ -1,4 +1,5 @@
 using CueGen.Workflow;
+using SQLite;
 using System;
 using System.Linq;
 using System.Net.Http;
@@ -34,7 +35,8 @@ namespace CueGen.Sync
 
             var client = new SyncClient(options, http);
             var store = new SyncStateStore(options.StatePath, options.ServerUrl);
-            var guard = new SyncWriteGuard(config.DatabasePath, retention, isRunning, dryRun: config.DryRun);
+            var guard = new SyncWriteGuard(config.DatabasePath, retention, isRunning, dryRun: config.DryRun,
+                open: () => new SQLiteConnection(new Generator(config).ConnectionString));
             SyncHeartbeat presence = null;
             var audio = audioDir == null ? null : new SyncAudioStore(client, audioDir, config.DryRun,
                 activity => presence?.SetActivity(activity));

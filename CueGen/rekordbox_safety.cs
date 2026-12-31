@@ -1,4 +1,5 @@
 using CueGen.Sync;
+using SQLite;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +15,7 @@ namespace CueGen
         private readonly int retention;
         private readonly Func<bool> isRunning;
         private readonly Action<Stream, Stream> copy;
+        private readonly Func<SQLiteConnection> open;
 
         private readonly bool dryRun;
         public string BackupPath { get; private set; }
@@ -21,8 +23,11 @@ namespace CueGen
         // Why the last CanAccess() refused (a SyncDeferral value), null when it succeeded.
         public string Deferral { get; private set; }
 
+        // open gives a read-write connection, used to let SQLite clean up empty leftover sidecars. Without it
+        // every sidecar defers.
         public SyncWriteGuard(string databasePath, int retention = 5, Func<bool> isRunning = null,
-            Action<Stream, Stream> copy = null, bool dryRun = false)
+            Action<Stream, Stream> copy = null, bool dryRun = false,
+            Func<SQLiteConnection> open = null)
         {
             this.dryRun = dryRun;
             if (retention < 1)
@@ -31,31 +36,33 @@ namespace CueGen
             this.retention = retention;
             this.isRunning = isRunning ?? RekordboxSafety.IsRekordboxRunning;
             this.copy = copy ?? ((source, destination) => source.CopyTo(destination));
+            this.open = open;
         }
 
-        public bool CanAccess()
+        // Call it with no connection of ours open: it may recover empty sidecars.
+        public bool CanAccess() => Check(recover: true);
+
+        private bool Check(bool recover)
         {
-            Deferral = FindDeferral();
+            Deferral = FindDeferral(recover);
             return Deferral == null;
         }
 
-        private string FindDeferral()
+        private string FindDeferral(bool recover)
         {
-            try
-            {
-                if (isRunning())
-                    return SyncDeferral.RekordboxRunning;
-            }
-            catch (Exception)
-            {
-                return SyncDeferral.RekordboxCheckFailed;
-            }
+            var process = FindProcessDeferral();
+            if (process != null)
+                return process;
 
             try
             {
                 RekordboxSafety.ValidateDatabase(path);
-                using var probe = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                return RekordboxSafety.HasSidecarFiles(path) ? SyncDeferral.SidecarFiles : null;
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { }
+                if (!RekordboxSafety.HasSidecarFiles(path))
+                    return null;
+                if (!recover || dryRun || open == null || !SidecarsHoldNothing())
+                    return SyncDeferral.SidecarFiles;
+                return RecoverEmptySidecars();
             }
             catch (IOException)
             {
@@ -65,6 +72,57 @@ namespace CueGen
             {
                 return SyncDeferral.DatabaseUnavailable;
             }
+        }
+
+        private string FindProcessDeferral()
+        {
+            try
+            {
+                return isRunning() ? SyncDeferral.RekordboxRunning : null;
+            }
+            catch (Exception)
+            {
+                return SyncDeferral.RekordboxCheckFailed;
+            }
+        }
+
+        // A -shm is only an index of the -wal: without frames there, it holds nothing either.
+        private bool SidecarsHoldNothing()
+        {
+            var wal = new FileInfo(path + "-wal");
+            return !File.Exists(path + "-journal") && (!wal.Exists || wal.Length == 0);
+        }
+
+        // A stopped process leaves an empty -wal and its -shm behind. SQLite removes them when the last
+        // connection closes, so open the database once nobody else is proven to use it. Do not open master.db
+        // or its sidecars with File here: on Linux closing any descriptor drops this process's SQLite locks.
+        private string RecoverEmptySidecars()
+        {
+            try
+            {
+                using (var exclusive = open())
+                {
+                    // First statement: it must precede any read to lock out every other connection.
+                    exclusive.ExecuteScalar<string>("PRAGMA locking_mode=EXCLUSIVE");
+                    exclusive.Execute("BEGIN EXCLUSIVE");
+                    var deferral = FindProcessDeferral() ?? (SidecarsHoldNothing() ? null : SyncDeferral.SidecarFiles);
+                    exclusive.Execute("ROLLBACK");
+                    if (deferral != null)
+                        return deferral;
+                }
+                // An exclusive connection ignores the -shm; closing a normal one removes it.
+                if (RekordboxSafety.HasSidecarFiles(path))
+                {
+                    using var normal = open();
+                    normal.ExecuteScalar<int>("SELECT count(*) FROM sqlite_master");
+                }
+            }
+            catch (SQLiteException exception) when (exception.Result == SQLite3.Result.Busy
+                || exception.Result == SQLite3.Result.Locked || exception.Result == SQLite3.Result.CannotOpen)
+            {
+                return SyncDeferral.SidecarFiles;
+            }
+            return FindProcessDeferral() ?? (RekordboxSafety.HasSidecarFiles(path) ? SyncDeferral.SidecarFiles : null);
         }
 
         // Called only for a nonempty diff immediately before the track transaction.
@@ -91,7 +149,8 @@ namespace CueGen
                     }
                     if (!RekordboxSafety.FilesMatch(path, temporary))
                         throw new IOException("The sync backup could not be verified");
-                    if (!CanAccess())
+                    // From here a new sidecar means another process opened the database: never recover it.
+                    if (!Check(recover: false))
                         return false;
                     File.Move(temporary, destination);
                 }
@@ -117,7 +176,7 @@ namespace CueGen
             foreach (var file in older.Skip(retention - 1))
                 File.Delete(file);
             BackupPath = destination;
-            return CanAccess();
+            return Check(recover: false);
         }
     }
 

@@ -347,6 +347,71 @@ namespace CueGen.Test
             Assert.That(server.Reports, Is.Empty);
         }
 
+        // What a killed process leaves: an empty -wal and the 32 KB shared-memory index.
+        private void LeaveEmptySidecars()
+        {
+            File.WriteAllBytes(path + "-wal", Array.Empty<byte>());
+            File.WriteAllBytes(path + "-shm", new byte[32768]);
+        }
+
+        [Test]
+        public void EmptyWalLeftByAStopIsRecoveredAndTheTrackApplied()
+        {
+            var original = File.ReadAllBytes(path);
+            var userData = UserData();
+            LeaveEmptySidecars();
+
+            var applied = Sync(0);
+            Assert.That((int)applied["applied"], Is.EqualTo(1), applied.ToString());
+            Assert.That(applied["deferred_reason"].Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(File.ReadAllBytes(Backups().Single()), Is.EqualTo(original));
+            Assert.That((string)JObject.Parse(server.Reports.Single())["status"], Is.EqualTo("applied"));
+            Assert.That(Managed(), Is.EqualTo((1, 1)));
+            Assert.That(UserData(), Is.EqualTo(userData));
+            Assert.That(Sidecars(), Is.Empty);
+
+            var written = File.ReadAllBytes(path);
+            LeaveEmptySidecars();
+            Sync(0);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(written));
+            Assert.That(Backups(), Has.Length.EqualTo(1));
+        }
+
+        [Test]
+        public void EmptyWalIsKeptByADryRun()
+        {
+            var before = File.ReadAllBytes(path);
+            LeaveEmptySidecars();
+            var shm = File.ReadAllBytes(path + "-shm");
+            var files = Files();
+
+            var planned = Sync(0, "--dryrun");
+            Assert.That((string)planned["planned"].Single()["outcome"], Is.EqualTo("would-defer"));
+            Assert.That((string)planned["deferred_reason"], Is.EqualTo("sidecar_files"));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(new FileInfo(path + "-wal").Length, Is.Zero);
+            Assert.That(File.ReadAllBytes(path + "-shm"), Is.EqualTo(shm));
+            Assert.That(Files(), Is.EqualTo(files));
+            Assert.That(server.Reports, Is.Empty);
+        }
+
+        [Test]
+        public void EmptyWalOfADatabaseOpenInAnotherProcessDefers()
+        {
+            var before = File.ReadAllBytes(path);
+            using (var holder = Open())
+            {
+                Assert.That(holder.ExecuteScalar<int>("SELECT count(*) FROM djmdContent"), Is.EqualTo(2));
+                Assert.That(new FileInfo(path + "-wal").Length, Is.Zero);
+                // Reading master.db with File here would drop this process's SQLite locks on Linux.
+                Assert.That((string)Sync(3)["deferred_reason"], Is.EqualTo("sidecar_files"));
+                Assert.That(Sidecars(), Is.EqualTo(new[] { "-wal", "-shm" }));
+                Assert.That(Backups(), Is.Empty);
+                Assert.That(server.Reports, Is.Empty);
+            }
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
         [Test]
         public void ReadOnlyOpenStillReadsRowsCommittedInAnExistingWal()
         {

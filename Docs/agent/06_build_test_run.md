@@ -157,11 +157,11 @@ dotnet CueGen.Console/bin/Release/net6.0/CueGen.Console.dll --sync --db /tmp/rb-
   - JSON: each `planned` and `results` entry has a `retry_id`, `null` for an ordinary change. A dry run with `--db` lists the retries it would process but never claims or reports them.
   - With a server that has no retries, or cannot list them right now, the run logs a warning and handles the ordinary changes.
   - Give each machine its own agent token: the server lets the same token claim a retry twice, so a restart can resume it.
-- Exit codes: 0 when nothing is left, 3 when work is left for the next run (Rekordbox running, `-wal`/`-shm`/`-journal` sidecars, busy database, or unacknowledged reports), 1 on error (bad options, server error, unreadable database). The JSON summary on stdout never contains the token.
+- Exit codes: 0 when nothing is left, 3 when work is left for the next run (Rekordbox running, `-wal`/`-shm`/`-journal` sidecars that cannot be recovered, busy database, or unacknowledged reports), 1 on error (bad options, server error, unreadable database). The JSON summary on stdout never contains the token.
 - `deferred_reason` in the JSON says why a run deferred (`null` otherwise; the dry run also gives it per `planned` track). It is local output, never sent to the server:
   - `rekordbox_running`: a Rekordbox process is running. Quit it and run again.
   - `rekordbox_check_failed`: the process list could not be read, so Rekordbox is assumed to be running.
-  - `sidecar_files`: a `-wal`, `-shm` or `-journal` file sits next to the database. It may hold changes not yet in `master.db`: never delete it by hand; open and quit Rekordbox normally, then run again.
+  - `sidecar_files`: a `-wal`, `-shm` or `-journal` file sits next to the database and may hold changes not yet in `master.db`: never delete it by hand; open and quit Rekordbox normally, then run again. A real run recovers by itself from the leftovers of a killed process (an empty `-wal` and/or a `-shm`, no `-journal`, Rekordbox closed, exclusive lock obtained): SQLite removes them and the sync goes on. A dry run cleans nothing, so it still says `sidecar_files` where a real run may proceed.
   - `database_unavailable`: the database is locked, busy, or cannot be opened for writing.
 - `--rekordbox-report` and `--sync --dryrun` leave a cleanly closed database and its directory untouched: they open it as an immutable SQLite file, which creates no `-wal`/`-shm`. When a sidecar already exists they use a normal read-only open instead, so the rows in the `-wal` are read.
 - State: the cursor file (`--sync-state`) plus a journal next to it, `<state>.<hash>.journal.json`, scoped to the database path and server URL.

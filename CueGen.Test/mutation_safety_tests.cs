@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using CueGen.Analysis;
 using NUnit.Framework;
+using SQLite;
 
 namespace CueGen.Test
 {
@@ -183,6 +184,108 @@ namespace CueGen.Test
                 Assert.That(guard.BeforeWrite(), Is.False);
                 Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
                 Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(2));
+            }
+
+            private SQLiteConnection Open() => new SQLiteConnection(path);
+
+            private byte[] UseWal()
+            {
+                using (var db = Open())
+                    Assert.That(db.ExecuteScalar<string>("PRAGMA journal_mode=WAL"), Is.EqualTo("wal"));
+                Assert.That(RekordboxSafety.HasSidecarFiles(path), Is.False);
+                return File.ReadAllBytes(path);
+            }
+
+            private void LeaveEmptySidecars()
+            {
+                File.WriteAllBytes(path + "-wal", Array.Empty<byte>());
+                File.WriteAllBytes(path + "-shm", new byte[32768]);
+            }
+
+            [TestCase(true, true)]
+            [TestCase(true, false)]
+            [TestCase(false, true)]
+            public void EmptySidecarsAreCleanedBySqliteThenBackedUp(bool wal, bool shm)
+            {
+                var original = UseWal();
+                LeaveEmptySidecars();
+                if (!wal) File.Delete(path + "-wal");
+                if (!shm) File.Delete(path + "-shm");
+                var guard = new SyncWriteGuard(path, isRunning: () => false, open: Open);
+                Assert.That(guard.CanAccess(), Is.True, guard.Deferral);
+                Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(new[] { path }));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+                Assert.That(guard.BeforeWrite(), Is.True);
+                Assert.That(File.ReadAllBytes(guard.BackupPath), Is.EqualTo(original));
+            }
+
+            [TestCase("pending", false, false)]
+            [TestCase("", true, false)]
+            [TestCase("", false, true)]
+            public void UnsafeSidecarsAndDryRunsNeverOpenTheDatabase(string wal, bool journal, bool dryRun)
+            {
+                var original = UseWal();
+                LeaveEmptySidecars();
+                File.WriteAllText(path + "-wal", wal);
+                if (journal) File.WriteAllBytes(path + "-journal", Array.Empty<byte>());
+                var files = Directory.GetFiles(directory);
+                var guard = new SyncWriteGuard(path, isRunning: () => false, dryRun: dryRun,
+                    open: () => throw new AssertionException("The database must not be opened"));
+                Assert.That(guard.CanAccess(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
+                Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(files));
+                Assert.That(File.ReadAllText(path + "-wal"), Is.EqualTo(wal));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            }
+
+            [Test]
+            public void RefusedExclusiveLockDefersAndKeepsSidecars()
+            {
+                UseWal();
+                using var holder = Open();
+                holder.ExecuteScalar<int>("SELECT count(*) FROM sqlite_master");
+                Assert.That(new FileInfo(path + "-wal").Length, Is.Zero);
+                var guard = new SyncWriteGuard(path, isRunning: () => false, open: Open);
+                Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
+                Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(new[] { path, path + "-wal", path + "-shm" }));
+            }
+
+            [TestCase(1, false)]
+            [TestCase(2, false)]
+            [TestCase(1, true)]
+            [TestCase(2, true)]
+            public void RekordboxOpeningDuringRecoveryDefers(int connection, bool unknown)
+            {
+                var original = UseWal();
+                LeaveEmptySidecars();
+                var opened = 0;
+                var guard = new SyncWriteGuard(path, isRunning: () =>
+                {
+                    if (opened < connection) return false;
+                    return unknown ? throw new InvalidOperationException() : true;
+                }, open: () => { opened++; return Open(); });
+                Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(unknown ? SyncDeferral.RekordboxCheckFailed : SyncDeferral.RekordboxRunning));
+                Assert.That(opened, Is.EqualTo(connection));
+                Assert.That(guard.BackupPath, Is.Null);
+                Assert.That(Directory.GetFiles(directory, "*backup*"), Is.Empty);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            }
+
+            [Test]
+            public void SidecarAppearingDuringBackupDefersInsteadOfRecovering()
+            {
+                UseWal();
+                var guard = new SyncWriteGuard(path, isRunning: () => false, copy: (source, destination) =>
+                {
+                    source.CopyTo(destination);
+                    LeaveEmptySidecars();
+                }, open: () => throw new AssertionException("The database must not be opened"));
+                Assert.That(guard.BeforeWrite(), Is.False);
+                Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
+                Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(new[] { path, path + "-wal", path + "-shm" }));
             }
 
             [Test]
