@@ -246,9 +246,11 @@ namespace CueGen.Test
                 using var holder = Open();
                 holder.ExecuteScalar<int>("SELECT count(*) FROM sqlite_master");
                 Assert.That(new FileInfo(path + "-wal").Length, Is.Zero);
-                var guard = new SyncWriteGuard(path, isRunning: () => false, open: Open);
+                var opened = 0;
+                var guard = new SyncWriteGuard(path, isRunning: () => false, open: () => { opened++; return Open(); });
                 Assert.That(guard.BeforeWrite(), Is.False);
                 Assert.That(guard.Deferral, Is.EqualTo(SyncDeferral.SidecarFiles));
+                Assert.That(opened, Is.EqualTo(1), "the refused lock must stop the recovery");
                 Assert.That(Directory.GetFiles(directory), Is.EquivalentTo(new[] { path, path + "-wal", path + "-shm" }));
             }
 
