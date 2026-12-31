@@ -97,7 +97,8 @@ namespace CueGen.Sync
             {
                 var location = Location(track.AudioPath);
                 if (location == null)
-                    Log.Warn("{0} is not listed in {1}: no drive Rekordbox can open leads to it, set --path-map (for example Z:=/)",
+                    // Already said by the run that checked the track.
+                    Log.Log(track.Unchanged ? LogLevel.Debug : LogLevel.Warn, "{0} is not listed in {1}: no drive Rekordbox can open leads to it, set --path-map (for example Z:=/)",
                         track.AudioPath, FileName);
                 else
                     entries.TryAdd(location, track);

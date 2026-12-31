@@ -24,6 +24,10 @@ namespace CueGen.Sync
         [JsonProperty("mapping_version", NullValueHandling = NullValueHandling.Ignore)] public string MappingVersion { get; set; }
         [JsonProperty("pending")] public List<SyncChange> Pending { get; set; } = new List<SyncChange>();
         [JsonProperty("results")] public List<SyncResultRequest> Results { get; set; } = new List<SyncResultRequest>();
+        // Ready tracks whose last check may still hold. Only spares work: an entry that is missing or
+        // unusable means a full check, and an older agent ignores and drops the list.
+        [JsonProperty("waiting")] public List<SyncWaiting> Waiting { get; set; } = new List<SyncWaiting>();
+        public bool ShouldSerializeWaiting() => Waiting.Count != 0;
     }
 
     /// <summary>
@@ -96,6 +100,10 @@ namespace CueGen.Sync
                 || state.Results.Any(r => r == null || !Valid(r)))
                 throw new InvalidDataException(
                     $"The sync journal {path} is corrupt; move it away and run --sync --dryrun to review a full resync");
+            state.Waiting = (state.Waiting ?? new List<SyncWaiting>())
+                .Where(w => w != null && !string.IsNullOrEmpty(w.AudioPath) && !string.IsNullOrEmpty(w.OperationId)
+                    && state.Pending.Any(c => c.TrackId == w.TrackId && c.Revision == w.Revision && c.Change == SyncChangeKind.Upsert))
+                .GroupBy(w => w.TrackId).Select(g => g.First()).ToList();
             return state;
         }
 
@@ -115,9 +123,10 @@ namespace CueGen.Sync
             return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", "").Substring(0, 16).ToLowerInvariant();
         }
 
-        /// <summary>A newer revision of a track replaces its pending entry.</summary>
+        /// <summary>A newer revision of a track replaces its pending entry and forgets its last check.</summary>
         public void Enqueue(SyncChange change)
         {
+            State.Waiting.RemoveAll(w => w.TrackId == change.TrackId);
             State.Pending.RemoveAll(c => c.TrackId == change.TrackId);
             State.Pending.Add(new SyncChange { TrackId = change.TrackId, Change = change.Change, Revision = change.Revision });
         }

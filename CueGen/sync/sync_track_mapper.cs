@@ -87,6 +87,10 @@ namespace CueGen.Sync
         // Server metadata of a track ready to import.
         public string Title { get; set; }
         public string Artist { get; set; }
+        // Ready, and nothing changed since an earlier run checked it: no work was done.
+        public bool Unchanged { get; set; }
+        // What a ready answer depends on; null when it must not be reused.
+        internal string Fingerprint { get; set; }
         // Validated cues that could not be written; the track is reported failed and retried.
         public IList<SyncUnappliedCue> Unapplied { get; set; }
 
@@ -116,17 +120,20 @@ namespace CueGen.Sync
         private readonly SyncWriteGuard guard;
         private readonly SyncAudioStore audio;
         private readonly SyncTagMapping tags;
+        private readonly SyncWaitingCheck waiting;
 
         public SyncTrackApplier(Workflow.WorkflowImportService importer, SyncWriteGuard guard, SyncAudioStore audio = null,
-            SyncTagMapping tags = null)
+            SyncTagMapping tags = null, SyncWaitingCheck waiting = null)
         {
+            this.waiting = waiting;
             this.importer = importer;
             this.guard = guard;
             this.audio = audio;
             this.tags = tags ?? SyncTagMapping.LoadDefault();
         }
 
-        public SyncTrackOutcome Apply(SyncChange change, Func<SyncTrack> fetch)
+        /// <param name="known">The last check of this ready track, or null to do the full work.</param>
+        public SyncTrackOutcome Apply(SyncChange change, Func<SyncTrack> fetch, SyncWaiting known = null)
         {
             if (change.Change == SyncChangeKind.Deleted)
                 return SyncTrackOutcome.Of(SyncResultStatus.Skipped, SyncReasons.DeletionNotManaged);
@@ -135,6 +142,17 @@ namespace CueGen.Sync
             // No network or database work while Rekordbox owns the library.
             if (!guard.CanAccess())
                 return SyncTrackOutcome.Defer(guard.Deferral);
+
+            // Read before the work: a database changed meanwhile is checked again by the next run.
+            var databaseStamp = waiting?.DatabaseStamp();
+            if (known != null && waiting != null && waiting.Holds(known, databaseStamp))
+            {
+                var ready = SyncTrackOutcome.OfAudio(SyncAudioState.Ready, SyncReasons.AudioReady, known.AudioPath);
+                ready.Title = known.Title;
+                ready.Artist = known.Artist;
+                ready.Unchanged = true;
+                return ready;
+            }
 
             SyncTrack track;
             try
@@ -186,7 +204,10 @@ namespace CueGen.Sync
             catch (SyncTrackRejectedException e) when (e.NotInLibrary && audio != null)
             {
                 // ApplySync has closed the database: a slow download never holds a connection or transaction.
-                return audio.Obtain(change.TrackId, change.Revision, track);
+                var obtained = audio.Obtain(change.TrackId, change.Revision, track);
+                if (obtained.Audio == SyncAudioState.Ready)
+                    obtained.Fingerprint = waiting?.Fingerprint(databaseStamp, obtained.AudioPath);
+                return obtained;
             }
             catch (SyncTrackRejectedException e)
             {

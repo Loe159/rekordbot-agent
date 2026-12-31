@@ -22,6 +22,10 @@ namespace CueGen.Workflow
 
         public bool IsEmpty => targets.Count == 0;
 
+        /// <summary>The same text for the same mappings, whatever order they were given in.</summary>
+        public override string ToString() =>
+            string.Join(";", targets.OrderBy(pair => pair.Key).Select(pair => pair.Key + ":=" + pair.Value));
+
         public static WorkflowPathMap Parse(string spec, string sourceName)
         {
             if (string.IsNullOrWhiteSpace(spec))

@@ -270,7 +270,19 @@ namespace CueGen.Test
             Assert.That(xml, Is.EqualTo(Path.Combine(audioDir, "rekordbot-import.xml")));
             var listed = File.ReadAllBytes(xml);
             Assert.That(Encoding.UTF8.GetString(listed), Does.Contain("Entries=\"1\"").And.Contain("%5Bba7816bf8f01%5D.mp3"));
-            Assert.That((string)Sync(0, "--audio-dir=" + audioDir, "--path-map=Z:=/")["import_xml"], Is.EqualTo(xml));
+            Assert.That((int)ready["unchanged"], Is.Zero);
+
+            // Nothing new: the same JSON on one line, and no second report.
+            server.FeedIsQuiet = true;
+            var again = Run("--sync", "--db=" + path, "--audio-dir=" + audioDir, "--path-map=Z:=/");
+            Assert.That(again.ExitCode, Is.Zero, again.Output + again.Error);
+            var hasIdentity = OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
+            var unchanged = JObject.Parse(hasIdentity ? again.Output.Split('\n').Single(l => l.StartsWith("{")) : again.Output);
+            Assert.That((int)unchanged["unchanged"], Is.EqualTo(hasIdentity ? 1 : 0));
+            Assert.That(unchanged.Properties().Select(p => p.Name), Is.EqualTo(ready.Properties().Select(p => p.Name)));
+            Assert.That(JToken.DeepEquals(unchanged["results"], ready["results"]), Is.True);
+            Assert.That((string)unchanged["import_xml"], Is.EqualTo(xml));
+            Assert.That(server.Reports.Count, Is.EqualTo(2), "one failure, one ready");
             Assert.That(File.ReadAllBytes(xml), Is.EqualTo(listed));
             Assert.That((int)ready["pending"], Is.Zero);
             Assert.That((string)ready["results"].Single()["audio_path"], Is.EqualTo(file));
@@ -437,6 +449,8 @@ namespace CueGen.Test
             public bool AudioFails { get; set; }
             // Replaces the change in the feed by a retry of the same revision.
             public bool OffersRetry { get; set; }
+            // By default the feed announces the change again to every run.
+            public bool FeedIsQuiet { get; set; }
             public string[] Reports { get { lock (reports) return reports.ToArray(); } }
 
             public FakeServer()
@@ -480,7 +494,7 @@ namespace CueGen.Test
                     case "GET /api/v1/sync/changes":
                         return (200, JObject.FromObject(new
                         {
-                            changes = OffersRetry ? Array.Empty<object>() : new object[] { new { track_id = "x", change = "upsert", revision = Revision } },
+                            changes = OffersRetry || FeedIsQuiet ? Array.Empty<object>() : new object[] { new { track_id = "x", change = "upsert", revision = Revision } },
                             since = (string)null, until = "u", has_more = false, next_cursor = "c1"
                         }));
                     case "GET /api/v1/sync/retries":
