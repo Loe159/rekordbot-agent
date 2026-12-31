@@ -1,0 +1,30 @@
+name: Agent foundation
+on:
+  push:
+    paths:
+      - 'Docs/roadmap/**'
+      - 'AGENTS.md'
+      - '.agents/skills/rekordbot-phase/**'
+      - 'tools/verify_agent_foundation.py'
+      - 'tools/tests/test_verify_agent_foundation.py'
+      - '.github/workflows/agent-foundation.yml'
+  pull_request:
+    paths:
+      - 'Docs/roadmap/**'
+      - 'AGENTS.md'
+      - '.agents/skills/rekordbot-phase/**'
+      - 'tools/verify_agent_foundation.py'
+      - 'tools/tests/test_verify_agent_foundation.py'
+      - '.github/workflows/agent-foundation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  roadmap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify roadmap
+        run: python3 tools/verify_agent_foundation.py
+      - name: Verify checker
+        run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
