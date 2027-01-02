@@ -8,20 +8,26 @@ using System.Reflection;
 namespace CueGen.Sync
 {
     /// <summary>
-    /// The versioned table of server tag values that map to a managed My Tag category. A value it does not
-    /// know is reported, never invented. Bump <see cref="Version"/> whenever the rows or the energy rule
-    /// change, so the journal reconsiders the tracks it already applied.
+    /// The versioned table of server tag values that map to a managed My Tag category, and of those that are
+    /// deliberately not written. A value in neither list is reported, never invented. Bump
+    /// <see cref="Version"/> whenever the rows, the ignored values or the energy rule change, so the journal
+    /// reconsiders the tracks it already applied.
     /// </summary>
     public sealed class SyncTagMapping
     {
-        // The only My Tag category a server tag may target: the other three are written from other fields.
-        public const string CategoryKey = "situations";
+        // The only My Tag categories a server tag may target.
+        public const string SituationsKey = "situations";
+        public const string GenresKey = "genres";
 
         [JsonProperty("version", Required = Required.Always)]
         public string Version { get; set; }
 
         [JsonProperty("tags", Required = Required.Always)]
         public Dictionary<string, SyncTagMappingTarget> Tags { get; set; }
+
+        /// <summary>Known values with no My Tag destination: neither written nor reported.</summary>
+        [JsonProperty("ignored", Required = Required.Always)]
+        public List<string> Ignored { get; set; }
 
         public static SyncTagMapping LoadDefault()
         {
@@ -45,10 +51,12 @@ namespace CueGen.Sync
             if (mapping.Tags == null || mapping.Tags.Count == 0)
                 throw new JsonException("The server tag mapping has no tag");
             var targets = mapping.Tags.Values.ToList();
-            if (targets.Any(t => !string.Equals(t?.Category, CategoryKey, StringComparison.Ordinal))
+            if (targets.Any(t => t?.Category != SituationsKey && t?.Category != GenresKey)
                 || targets.Any(t => string.IsNullOrWhiteSpace(t?.Tag)))
-                throw new JsonException("The server tag mapping must target the situations category");
-            var keys = mapping.Tags.Keys.Select(Normalize).ToList();
+                throw new JsonException("The server tag mapping must target a tag of the situations or genres category");
+            if (mapping.Ignored.Any(string.IsNullOrWhiteSpace))
+                throw new JsonException("The server tag mapping has a blank ignored tag");
+            var keys = mapping.Tags.Keys.Concat(mapping.Ignored).Select(Normalize).ToList();
             if (keys.Count != keys.Distinct(StringComparer.Ordinal).Count())
                 throw new JsonException("The server tag mapping has duplicate tags");
             return mapping;
@@ -56,9 +64,12 @@ namespace CueGen.Sync
 
         public static string Normalize(string value) => value?.Trim().ToLowerInvariant();
 
-        /// <summary>The tag to write in the situations category, or null when the server value is unknown.</summary>
-        public string Resolve(string value) =>
-            Tags.TryGetValue(Normalize(value) ?? "", out var target) ? target.Tag : null;
+        /// <summary>The category and tag to write, or null when the table has no row for the server value.</summary>
+        public SyncTagMappingTarget Resolve(string value) =>
+            Tags.TryGetValue(Normalize(value) ?? "", out var target) ? target : null;
+
+        public bool IsIgnored(string value) =>
+            Ignored.Select(Normalize).Contains(Normalize(value), StringComparer.Ordinal);
     }
 
     public sealed class SyncTagMappingTarget
