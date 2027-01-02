@@ -30,6 +30,7 @@ let
       tokenFile = "/home/dj/token";
       database = "/home/dj/copy of 100%/master.db";
       pathMaps = [ "Z:=/" ];
+      audioDir = "/home/dj/new music";
     };
   };
 in
@@ -43,7 +44,7 @@ in
     timed = {
       imports = [ enabled ];
       services.rekordbot-sync.timer = { enable = true; interval = "3s"; };
-      # systemd may otherwise fire up to a minute late.
+      # The module's 10s would be too slow for this interval.
       systemd.user.timers.rekordbot-sync.timerConfig.AccuracySec = "1s";
     };
   };
@@ -84,7 +85,7 @@ in
 
     # The unit's own command. systemd unloads a finished unit, so the exit status is read from here or,
     # on the timer machine, from the unit the timer keeps loaded.
-    SYNC = "$(systemctl --user cat rekordbot-sync | sed -n 's/^ExecStart=//p')"
+    SYNC = "eval \"$(systemctl --user cat rekordbot-sync | sed -n 's/^ExecStart=//p')\""
 
     start_all()
 

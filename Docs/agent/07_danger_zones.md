@@ -148,6 +148,6 @@ Why sensitive: the service writes to the owner's database without anyone watchin
 
 What can break: hiding other processes from the service (`ProtectProc`, `PrivatePIDs`, a container) makes the sync believe Rekordbox is closed, and it would write under a running Rekordbox. Putting the token in the module's `environment`, `extraArgs` or a store path makes it readable by every local account.
 
-Before editing: keep the service and the timer off by default, and pass only the path of the token file.
+Before editing: keep the service, the timer and `audioDir` off by default, and pass only the path of the token file. Keep the default timer interval well below 180 s, or the server shows the agent as offline between runs.
 
 Validation: `nix flake check -L`. It checks the deferral with a process named `rekordbox`; only the owner can check it with Rekordbox under Wine.

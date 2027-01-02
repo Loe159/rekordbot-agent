@@ -11,6 +11,15 @@ let
   # systemd expands % in Environment=.
   escape = lib.replaceStrings [ "%" ] [ "%%" ];
   isAbsolute = lib.hasPrefix "/";
+  # The local directories that pathMaps gives a drive, without their trailing slash.
+  mappedDirs = map (entry: lib.removeSuffix "/" (lib.trim (lib.last (lib.splitString "=" entry)))) (
+    lib.filter (lib.hasInfix "=") (lib.concatMap (lib.splitString ";") cfg.pathMaps)
+  );
+  audioDirHasDrive = lib.any (dir: lib.hasPrefix "${dir}/" "${cfg.audioDir}/") mappedDirs;
+  # extraArgs can replace the folder or add drives: pathMaps alone no longer tells.
+  extraArgsDecide = lib.any (
+    arg: lib.hasPrefix "--path-map" arg || lib.hasPrefix "--audio-dir" arg
+  ) cfg.extraArgs;
 in
 {
   options.services.rekordbot-sync = {
@@ -60,11 +69,26 @@ in
       description = "Mappings from Rekordbox (Wine) paths to local paths.";
     };
 
+    audioDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/home/dj/Music/rekordbot";
+      description = ''
+        Absolute path of a folder where the sync downloads the validated tracks that are not in Rekordbox
+        yet, and writes `rekordbot-import.xml`, the list to import them from. Nothing is downloaded by
+        default. The list only holds tracks that Rekordbox can reach: `pathMaps` needs a drive that leads
+        to this folder.
+      '';
+    };
+
     extraArgs = mkOption {
       type = types.listOf types.str;
       default = [ ];
       example = [ "--sync-retain=10" ];
-      description = "Extra command line arguments. They are readable by every local account: no secret here.";
+      description = ''
+        Extra command line arguments. They come last, so they win over the other options. They are readable
+        by every local account: no secret here.
+      '';
     };
 
     timer = {
@@ -72,8 +96,11 @@ in
 
       interval = mkOption {
         type = types.str;
-        default = "15min";
-        description = "Delay between the end of a run and the next one, as a systemd time span.";
+        default = "1min";
+        description = ''
+          Delay between the end of a run and the next one, as a systemd time span. The server shows an agent
+          as offline after 180 seconds without activity: keep the delay well below that.
+        '';
       };
     };
   };
@@ -92,7 +119,18 @@ in
         assertion = cfg.stateFile == null || isAbsolute cfg.stateFile;
         message = "services.rekordbot-sync.stateFile must be an absolute path.";
       }
+      {
+        assertion =
+          cfg.audioDir == null
+          || (isAbsolute cfg.audioDir && !lib.hasPrefix builtins.storeDir cfg.audioDir);
+        message = "services.rekordbot-sync.audioDir must be an absolute path outside the Nix store.";
+      }
     ];
+
+    warnings = lib.optional (cfg.audioDir != null && !audioDirHasDrive && !extraArgsDecide) ''
+      services.rekordbot-sync.audioDir: no drive in services.rekordbot-sync.pathMaps leads to this folder.
+      Tracks will be downloaded, but the import list for Rekordbox will be empty. Under Wine, "Z:=/" is usual.
+    '';
 
     systemd.user.services.rekordbot-sync = {
       description = "Rekordbot sync";
@@ -113,7 +151,11 @@ in
       serviceConfig = {
         # systemd never runs two instances of a oneshot unit.
         Type = "oneshot";
-        ExecStart = "${lib.getExe' cfg.package "rekordbot-sync"} ${utils.escapeSystemdExecArgs cfg.extraArgs}";
+        ExecStart = "${lib.getExe' cfg.package "rekordbot-sync"} ${
+          utils.escapeSystemdExecArgs (
+            lib.optional (cfg.audioDir != null) "--audio-dir=${cfg.audioDir}" ++ cfg.extraArgs
+          )
+        }";
         # Work left for the next run, for example because Rekordbox is open.
         SuccessExitStatus = 3;
         # The CLI loads .env from its working directory: use one that only the service has.
@@ -131,6 +173,8 @@ in
       timerConfig = {
         OnStartupSec = cfg.timer.interval;
         OnUnitInactiveSec = cfg.timer.interval;
+        # systemd may otherwise fire up to a minute late.
+        AccuracySec = lib.mkDefault "10s";
       };
     };
   };
